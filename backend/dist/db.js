@@ -1,6 +1,7 @@
 import defaultSql from 'mssql';
+const trustedSqlModule = 'mssql/msnodesqlv8.js';
 const sql = process.env.DB_TRUSTED_CONNECTION === 'true'
-    ? (await import('mssql/msnodesqlv8.js')).default
+    ? (await import(trustedSqlModule)).default
     : defaultSql;
 let poolPromise;
 export function getPool() {

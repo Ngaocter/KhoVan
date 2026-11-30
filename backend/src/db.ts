@@ -1,8 +1,9 @@
 import defaultSql from 'mssql'
 import type * as Sql from 'mssql'
 
-const sql = process.env.DB_TRUSTED_CONNECTION === 'true'
-  ? (await import('mssql/msnodesqlv8.js')).default
+const trustedSqlModule = 'mssql/msnodesqlv8.js'
+const sql: typeof defaultSql = process.env.DB_TRUSTED_CONNECTION === 'true'
+  ? (await import(trustedSqlModule)).default as typeof defaultSql
   : defaultSql
 
 let poolPromise: Promise<Sql.ConnectionPool> | undefined
