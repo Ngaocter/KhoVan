@@ -1,58 +1,79 @@
-# KhoVận — Warehouse Management System
+# Azure Core Authentication client library for JavaScript
 
-WMS starter built with React + TypeScript, Express + TypeScript, and Microsoft SQL Server.
+The `@azure/core-auth` package provides core interfaces and helper methods for authenticating with Azure services using Azure Active Directory and other authentication schemes common across the Azure SDK. As a "core" library, it shouldn't need to be added as a dependency to any user code, only other Azure SDK libraries.
 
-> **Scope:** the application includes an authenticated React interface, SQL Server schema, role-based account management, catalog CRUD, warehouse document workflows, stock/report/activity views, native `.xlsx` and CSV export, password changes, and SMTP-based password recovery. Production acceptance still requires authenticated SQL integration/E2E tests and deployment hardening; see [the API reference](docs/API.md) and [the test report](docs/TEST-REPORT.md).
+## Getting started
 
-## Requirements
+### Installation
 
-- Node.js 22 or later and npm
-- SQL Server 2019 or later
-- SQL Server authentication credentials with permission to create/use the application database, or Windows Authentication for local development
+Install this library using npm as follows
 
-## Run locally
+```
+npm install @azure/core-auth
+```
 
-1. Create the database and tables by running `database/schema.sql` in SQL Server Management Studio or `sqlcmd`. For an existing database, run `database/migrations/001_password_reset_tokens.sql` and `database/migrations/002_product_image_key.sql`. To load the optional sample product catalog and estimated prices, run `database/seed_sample_products.sql` after the schema or migrations. Create a dedicated SQL login and mapped database user, run `database/permissions.sql`, and add the user to the `wms_app` database role.
-2. Copy `backend\.env.example` to `backend\.env`, then set the SQL Server connection values, a random `JWT_SECRET` of at least 32 characters, and the SMTP settings if password recovery is needed.
-3. Install and build:
+## Key Concepts
 
-   ```powershell
-   npm install
-   npm run build
-   ```
+The `TokenCredential` interface represents a credential capable of providing an authentication token. The `@azure/identity` package contains various credentials that implement the `TokenCredential` interface.
 
-4. Create the initial administrator. Set `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (at least 14 characters), and `BOOTSTRAP_ADMIN_NAME` in the current PowerShell session, then run:
+The `AzureKeyCredential` is a static key-based credential that supports key rotation via the `update` method. Use this when a single secret value is needed for authentication, e.g. when using a shared access key.
 
-   ```powershell
-   npm run seed:admin -w backend
-   ```
+The `AzureNamedKeyCredential` is a static name/key-based credential that supports name and key rotation via the `update` method. Use this when both a secret value and a label are needed, e.g. when using a shared access key and shared access key name.
 
-5. Start the API and frontend:
+The `AzureSASCredential` is a static signature-based credential that supports updating the signature value via the `update` method. Use this when using a shared access signature.
 
-   ```powershell
-   npm run dev
-   ```
+## Examples
 
-6. Open `http://localhost:5173` and sign in with the administrator account created above. The API listens on `http://localhost:4000`.
+### AzureKeyCredential
 
-The frontend proxies `/api` requests to the local API. For production, configure TLS, a production SQL Server account with least privilege, secret management, backups, and an explicit CORS origin.
+```ts snippet:ReadmeSampleAzureKeyCredential
+import { AzureKeyCredential } from "@azure/core-auth";
 
-Uploaded product images are stored under `backend/uploads/products/` and served as product assets. This directory is excluded from Git; persist and back it up with the application data when deploying.
+const credential = new AzureKeyCredential("secret value");
 
-## Project layout
+console.log(credential.key); // prints: "secret value"
 
-- `frontend/` — responsive React dashboard, catalog, document, stock, report, activity, and employee screens
-- `backend/` — Express API, JWT/RBAC middleware, SQL Server connection, administrator bootstrap, validation tests
-- `database/schema.sql` — SQL Server schema, indexes, reset-token storage, document-number procedure, and inventory-posting trigger
-- `database/migrations/` — additive SQL migrations for existing installations
-- `database/seed_sample_products.sql` — optional sample grocery products with estimated VND costs and local image references
-- `docs/` — API reference, setup/use guide, UML, and test report
+credential.update("other secret value");
 
-## Commands
+console.log(credential.key); // prints: "other secret value"
+```
 
-| Command | Purpose |
-|---|---|
-| `npm run dev` | Run API and Vite development server |
-| `npm run build` | Type-check and build both workspaces |
-| `npm test` | Run backend validation/auth-reset tests and frontend XLSX tests |
-| `npm run seed:admin -w backend` | Create the first administrator from environment variables |
+### AzureNamedKeyCredential
+
+```ts snippet:ReadmeSampleAzureNamedCredential
+import { AzureNamedKeyCredential } from "@azure/core-auth";
+
+const credential = new AzureNamedKeyCredential("ManagedPolicy", "secret value");
+
+console.log(`${credential.name}, ${credential.key}`); // prints: "ManagedPolicy, secret value"
+
+credential.update("OtherManagedPolicy", "other secret value");
+
+console.log(`${credential.name}, ${credential.key}`); // prints: "OtherManagedPolicy, other secret value"
+```
+
+### AzureSASCredential
+
+```ts snippet:ReadmeSampleSASCredential
+import { AzureSASCredential } from "@azure/core-auth";
+
+const credential = new AzureSASCredential("signature1");
+
+console.log(credential.signature); // prints: "signature1"
+
+credential.update("signature2");
+
+console.log(credential.signature); // prints: "signature2"
+```
+
+## Next steps
+
+You can build and run the tests locally by executing `npm run test`. Explore the `test` folder to see advanced usage and behavior of the public classes.
+
+## Troubleshooting
+
+If you run into issues while using this library, please feel free to [file an issue](https://github.com/Azure/azure-sdk-for-js/issues/new).
+
+## Contributing
+
+If you'd like to contribute to this library, please read the [contributing guide](https://github.com/Azure/azure-sdk-for-js/blob/main/CONTRIBUTING.md) to learn more about how to build and test the code.
