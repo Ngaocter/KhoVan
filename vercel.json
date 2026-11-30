@@ -1,0 +1,11 @@
+{
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build",
+  "outputDirectory": "frontend/dist",
+  "rewrites": [
+    {
+      "source": "/uploads/products/:imageKey",
+      "destination": "/api/uploads/products/:imageKey"
+    }
+  ]
+}

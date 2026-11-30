@@ -76,7 +76,7 @@ These authenticated routes are mounted under `/api/wms`:
 - `GET /catalog/:resource` — role-filtered lists. Admin and WarehouseManager can view all catalog resources; WarehouseStaff and Viewer can view products and warehouses; Accountant can view products, warehouses, and suppliers. Warehouse-assigned roles only see their assigned warehouse. Product `UnitCost` is omitted for WarehouseStaff and Viewer.
 - `POST /catalog/:resource` — create a catalog record. Admin can create all resources; WarehouseManager can create products and categories. WarehouseStaff, Accountant, and Viewer are read-only.
 - `PATCH /catalog/:resource/:id` — update catalog fields or set `isActive` to archive/reactivate. Admin can update all resources; WarehouseManager can update products, categories, and only the warehouse assigned to that account.
-- `POST /catalog/products/images` — upload a JPEG, PNG, or WebP image (maximum 5 MB); requires `Admin` or `WarehouseManager` and returns an `imageKey`.
+- `POST /catalog/products/images` — upload a JPEG, PNG, or WebP image (maximum 4 MB); requires `Admin` or `WarehouseManager` and returns an `imageKey`.
 - `DELETE /catalog/products/images/:imageKey` — delete an uploaded image only when no product references it; requires `Admin` or `WarehouseManager`.
 - `GET /inventory` — current quantity by warehouse and product. Users assigned to a warehouse only see that warehouse's inventory. `UnitCost` and `StockValue` are omitted for WarehouseStaff and Viewer.
 - `GET /documents/:id` — document detail and lines; warehouse-assigned users can only read documents involving their warehouse. WarehouseStaff can only read inbound/outbound details and do not receive line costs.

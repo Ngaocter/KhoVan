@@ -1,13 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
 import express from 'express';
-import { join } from 'node:path';
 import { z } from 'zod';
 import { authenticate, authorize } from './auth.js';
 import { getPool, sql } from './db.js';
 import { sqlUniqueIdentifierSchema } from './ids.js';
+import { deleteProductImage, saveProductImage } from './product-image-storage.js';
 import { canManageCatalog, canSeeFinancialData, canViewCatalog, canViewDocuments, canViewReports, } from './permissions.js';
-import { isProductImageKey, isUploadedProductImageKey, productImageDirectory, productImageExtension, } from './product-images.js';
+import { isProductImageKey, isUploadedProductImageKey, productImageExtension, } from './product-images.js';
 const catalogDefinitions = {
     categories: {
         table: 'Categories',
@@ -119,7 +118,7 @@ wmsRouter.use((req, res, next) => {
     }
     next();
 });
-wmsRouter.post('/catalog/products/images', authorize('Admin', 'WarehouseManager'), express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '5mb' }), async (req, res, next) => {
+wmsRouter.post('/catalog/products/images', authorize('Admin', 'WarehouseManager'), express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '4mb' }), async (req, res, next) => {
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
         res.status(415).json({ error: 'Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.' });
         return;
@@ -132,8 +131,7 @@ wmsRouter.post('/catalog/products/images', authorize('Admin', 'WarehouseManager'
     }
     const imageKey = `upload_${randomUUID()}.${extension}`;
     try {
-        await mkdir(productImageDirectory, { recursive: true });
-        await writeFile(join(productImageDirectory, imageKey), req.body, { flag: 'wx' });
+        await saveProductImage(imageKey, contentType, req.body);
         res.status(201).json({ imageKey });
     }
     catch (error) {
@@ -155,7 +153,7 @@ wmsRouter.delete('/catalog/products/images/:imageKey', authorize('Admin', 'Wareh
             res.status(409).json({ error: 'Ảnh đang được sản phẩm sử dụng.' });
             return;
         }
-        await unlink(join(productImageDirectory, imageKey.data));
+        await deleteProductImage(imageKey.data);
         res.json({ deleted: true });
     }
     catch (error) {

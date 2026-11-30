@@ -18,7 +18,8 @@ import {
   passwordResetRequestSchema,
 } from './password-reset.js'
 import { changePasswordSchema, createUserSchema } from './users.js'
-import { productImageDirectory } from './product-images.js'
+import { isUploadedProductImageKey, productImageDirectory } from './product-images.js'
+import { getProductImageUrl } from './product-image-storage.js'
 import { canManageAccount, canCreateDocument, canSeeFinancialData } from './permissions.js'
 import { wmsRouter } from './wms.js'
 
@@ -80,6 +81,23 @@ app.use('/uploads/products', express.static(productImageDirectory, {
   index: false,
   maxAge: '1d',
 }))
+app.get('/api/uploads/products/:imageKey', async (req, res, next) => {
+  const imageKey = req.params.imageKey
+  if (typeof imageKey !== 'string' || !isUploadedProductImageKey(imageKey)) {
+    res.status(404).json({ error: 'Không tìm thấy ảnh sản phẩm.' })
+    return
+  }
+  try {
+    const imageUrl = await getProductImageUrl(imageKey)
+    if (!imageUrl) {
+      res.status(404).json({ error: 'Không tìm thấy ảnh sản phẩm.' })
+      return
+    }
+    res.redirect(302, imageUrl)
+  } catch (error) {
+    next(error)
+  }
+})
 app.use('/api/wms', wmsRouter)
 
 app.get('/api/health', async (_req, res, next) => {
@@ -802,13 +820,17 @@ app.patch('/api/documents/:id/approve', authenticate, authorize('Admin', 'Wareho
 app.use((_req, res) => res.status(404).json({ error: 'Route not found' }))
 app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (typeof error === 'object' && error !== null && 'status' in error && error.status === 413) {
-    res.status(413).json({ error: 'Ảnh vượt quá dung lượng tối đa 5 MB.' })
+    res.status(413).json({ error: 'Ảnh vượt quá dung lượng tối đa 4 MB.' })
     return
   }
   console.error('Request failed', error)
   res.status(500).json({ error: 'Internal server error' })
 })
 
-app.listen(port, '0.0.0.0', () => {
-  console.log(`WMS API listening on port ${port}`)
-})
+if (process.env.VERCEL !== '1') {
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`WMS API listening on port ${port}`)
+  })
+}
+
+export default app
