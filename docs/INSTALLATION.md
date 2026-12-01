@@ -3,23 +3,17 @@
 ## Môi trường
 
 - Node.js 22+ và npm 10+
-- SQL Server 2019+ (hoặc Azure SQL tương thích)
-- SQL login riêng cho ứng dụng hoặc Windows Authentication trong môi trường phát triển
+- PostgreSQL 15+ hoặc dịch vụ PostgreSQL tương thích
+- Connection URL PostgreSQL có quyền tạo và sử dụng schema `dbo`
 
-## Cài đặt cơ sở dữ liệu
+## Tạo cơ sở dữ liệu
 
-1. Chạy `database/schema.sql` bằng SSMS hoặc:
+1. Tạo database trên nhà cung cấp PostgreSQL, ví dụ Neon. Sao chép connection URL có bật SSL; không chia sẻ URL vì nó chứa thông tin đăng nhập.
+2. Mở SQL Editor của nhà cung cấp hoặc dùng `psql` để chạy `database/schema.sql`. Script tạo schema `dbo`, bảng, chỉ mục, trigger và ba kho mẫu.
+3. Có thể chạy `database/seed_sample_products.sql` để nạp danh mục và sản phẩm mẫu. Đây là dữ liệu minh họa, không dùng làm dữ liệu doanh nghiệp.
+4. Database mới không cần chạy migration. Nếu nâng cấp database PostgreSQL đã có, chạy `database/migrations/001_password_reset_tokens.sql` và `database/migrations/002_product_image_key.sql`.
 
-   ```powershell
-   sqlcmd -S localhost -E -b -i database\schema.sql
-   ```
-
-   Lệnh trên dùng Windows Authentication; thay `-E` bằng `-U <login>` khi dùng SQL Authentication.
-2. Script tạo database `WarehouseManagement`, bảng, chỉ mục, stored procedure đánh số chứng từ và trigger cập nhật tồn kho. Cơ sở dữ liệu cũng kiểm tra vai trò-kho của tài khoản và thông tin duyệt chứng từ. Script là bootstrap một lần; không chạy lại để nâng cấp một database đang có dữ liệu.
-3. Với database đã cài từ phiên bản trước, chạy `database/migrations/001_password_reset_tokens.sql` trong database `WarehouseManagement`; không chạy lại `schema.sql`. Database mới đã có sẵn các cấu trúc này. Migration thêm version phiên đăng nhập và bảng lưu hash token khôi phục.
-4. Tạo login/user SQL riêng, chạy `database/permissions.sql`, rồi thêm database user vào role bằng `ALTER ROLE wms_app ADD MEMBER [ten_user]`. Script cấp quyền cập nhật giới hạn trên tài khoản cho đăng nhập, đổi mật khẩu, bật/tắt tài khoản và quyền tối thiểu cho token khôi phục. Không dùng `sa` hoặc quyền `db_owner` cho API trong production.
-
-## Cấu hình và chạy
+## Cấu hình và chạy cục bộ
 
 1. Tại thư mục gốc:
 
@@ -28,7 +22,7 @@
    Copy-Item backend\.env.example backend\.env
    ```
 
-2. Điền `DB_SERVER`, `DB_PORT`, `DB_DATABASE`, `DB_USER`, `DB_PASSWORD`; tạo `JWT_SECRET` ngẫu nhiên đủ 32 ký tự trở lên. Cấu hình `APP_BASE_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD` và `MAIL_FROM` để bật khôi phục mật khẩu; không commit thông tin SMTP. Với SQL Server Express dùng Windows Authentication, đặt `DB_TRUSTED_CONNECTION=true`, `DB_SERVER=localhost`, `DB_INSTANCE=SQLEXPRESS`; cài đặt Windows Authentication cần `msnodesqlv8` và ODBC Driver for SQL Server. Backend sẽ chạy truy vấn SQL với quyền Windows của tài khoản khởi chạy nó; không dùng tài khoản `sysadmin` cho môi trường chia sẻ/production. Đặt `DB_ENCRYPT=true` trong production. Chỉ bật `DB_TRUST_SERVER_CERTIFICATE=true` cho môi trường phát triển được kiểm soát.
+2. Điền `DATABASE_URL` bằng connection URL SSL của PostgreSQL. Tạo `JWT_SECRET` ngẫu nhiên dài ít nhất 32 ký tự. Cấu hình `APP_BASE_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD` và `MAIL_FROM` nếu cần chức năng khôi phục mật khẩu. Không commit thông tin bí mật.
 3. Tạo tài khoản quản trị bằng biến môi trường tạm thời trong PowerShell:
 
    ```powershell
@@ -40,15 +34,24 @@
    ```
 
 4. Chạy `npm run build`, sau đó `npm run dev`. Truy cập `http://localhost:5173`.
-5. Kiểm tra API/SQL bằng `http://localhost:4000/api/health`.
+5. Kiểm tra API/database tại `http://localhost:4000/api/health`.
 
-## Triển khai
+## Triển khai Vercel
 
-Build bằng `npm run build`; chạy API đã build bằng `npm run start -w backend`. Phục vụ thư mục `frontend/dist` qua web server HTTPS và cấu hình reverse proxy `/api` tới API. Quản lý `.env` bằng secret manager, giới hạn CORS theo domain thật, cấu hình backup/restore và giám sát log trước khi đưa vào sử dụng. Không đưa `.env`, thông tin đăng nhập, hoặc dữ liệu doanh nghiệp vào Git.
+1. Import repository với Root Directory là `./` để Vercel dùng `vercel.json` ở thư mục gốc.
+2. Thêm các biến cho **Production** và **Preview** trong Vercel:
+   - `DATABASE_URL`: connection URL SSL từ nhà cung cấp PostgreSQL.
+   - `JWT_SECRET`: chuỗi ngẫu nhiên ít nhất 32 ký tự.
+   - `CORS_ORIGIN` và `APP_BASE_URL`: origin của deployment, ví dụ `https://ten-du-an.vercel.app`.
+   - `BLOB_READ_WRITE_TOKEN`: token của Vercel Blob để lưu ảnh sản phẩm.
+3. Redeploy. API dùng cùng domain với frontend; kiểm tra `/api/health`.
+4. Tạo admin bằng cách chạy lệnh seed từ môi trường tin cậy, đặt `DATABASE_URL` và ba biến `BOOTSTRAP_ADMIN_*` trong môi trường đó. Không đặt mật khẩu bootstrap lâu dài trong biến production.
+
+Vercel Function dùng pool một kết nối để hạn chế kết nối đồng thời tới database serverless. Lưu ý nhà cung cấp miễn phí có thể có giới hạn dung lượng, thời gian nhàn rỗi hoặc kết nối; xác nhận chính sách hiện hành trước khi đưa dữ liệu thật vào. Vercel Blob public được dùng cho ảnh sản phẩm tải lên.
 
 ## Xử lý sự cố
 
-- **API không kết nối SQL:** kiểm tra SQL Server service, TCP/IP, firewall, tên instance/port, quyền login và các biến `DB_*`.
-- **Không đăng nhập được:** xác nhận tài khoản đã được bootstrap, `IsActive=1`, email đúng, đồng hồ máy chủ đồng bộ và `JWT_SECRET` có độ dài tối thiểu.
+- **API không kết nối database:** kiểm tra `DATABASE_URL`, SSL mode, quyền của database user và giới hạn kết nối của nhà cung cấp.
+- **Không đăng nhập được:** xác nhận schema đã chạy, admin đã được bootstrap, tài khoản đang hoạt động và `JWT_SECRET` giống giữa các deployment.
 - **Vite không gọi được API:** chạy cả hai workspace bằng `npm run dev`, kiểm tra API cổng 4000 và `CORS_ORIGIN`.
-- **SQL certificate error:** cài chứng thư SQL hợp lệ; không tắt xác minh chứng thư trong production.
+- **Không tải được ảnh:** kiểm tra `BLOB_READ_WRITE_TOKEN` và cấu hình Blob store là public.

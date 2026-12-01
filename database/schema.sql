@@ -1,401 +1,326 @@
-CREATE DATABASE WarehouseManagement;
-GO
-USE WarehouseManagement;
-GO
-SET ANSI_NULLS ON;
-SET QUOTED_IDENTIFIER ON;
-GO
+CREATE SCHEMA IF NOT EXISTS dbo;
 
-CREATE TABLE dbo.Warehouses (
-    Id uniqueidentifier NOT NULL CONSTRAINT PK_Warehouses PRIMARY KEY DEFAULT NEWSEQUENTIALID(),
-    Code nvarchar(30) NOT NULL CONSTRAINT UQ_Warehouses_Code UNIQUE,
-    Name nvarchar(150) NOT NULL,
-    Address nvarchar(300) NULL,
-    IsActive bit NOT NULL CONSTRAINT DF_Warehouses_IsActive DEFAULT 1,
-    CreatedAt datetime2(3) NOT NULL CONSTRAINT DF_Warehouses_CreatedAt DEFAULT SYSUTCDATETIME()
+CREATE TABLE IF NOT EXISTS dbo.warehouses (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    code varchar(30) NOT NULL UNIQUE,
+    name varchar(150) NOT NULL,
+    address varchar(300),
+    isactive boolean NOT NULL DEFAULT true,
+    createdat timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE dbo.Categories (
-    Id uniqueidentifier NOT NULL CONSTRAINT PK_Categories PRIMARY KEY DEFAULT NEWSEQUENTIALID(),
-    Code nvarchar(30) NOT NULL CONSTRAINT UQ_Categories_Code UNIQUE,
-    Name nvarchar(120) NOT NULL,
-    ParentId uniqueidentifier NULL CONSTRAINT FK_Categories_Parent REFERENCES dbo.Categories(Id),
-    IsActive bit NOT NULL CONSTRAINT DF_Categories_IsActive DEFAULT 1
+CREATE TABLE IF NOT EXISTS dbo.categories (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    code varchar(30) NOT NULL UNIQUE,
+    name varchar(120) NOT NULL,
+    parentid uuid REFERENCES dbo.categories(id),
+    isactive boolean NOT NULL DEFAULT true
 );
 
-CREATE TABLE dbo.Suppliers (
-    Id uniqueidentifier NOT NULL CONSTRAINT PK_Suppliers PRIMARY KEY DEFAULT NEWSEQUENTIALID(),
-    Code nvarchar(30) NOT NULL CONSTRAINT UQ_Suppliers_Code UNIQUE,
-    Name nvarchar(200) NOT NULL,
-    TaxCode nvarchar(30) NULL,
-    ContactName nvarchar(120) NULL,
-    Phone nvarchar(30) NULL,
-    Email nvarchar(254) NULL,
-    Address nvarchar(300) NULL,
-    IsActive bit NOT NULL CONSTRAINT DF_Suppliers_IsActive DEFAULT 1
+CREATE TABLE IF NOT EXISTS dbo.suppliers (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    code varchar(30) NOT NULL UNIQUE,
+    name varchar(200) NOT NULL,
+    taxcode varchar(30),
+    contactname varchar(120),
+    phone varchar(30),
+    email varchar(254),
+    address varchar(300),
+    isactive boolean NOT NULL DEFAULT true
 );
 
-CREATE TABLE dbo.Customers (
-    Id uniqueidentifier NOT NULL CONSTRAINT PK_Customers PRIMARY KEY DEFAULT NEWSEQUENTIALID(),
-    Code nvarchar(30) NOT NULL CONSTRAINT UQ_Customers_Code UNIQUE,
-    Name nvarchar(200) NOT NULL,
-    TaxCode nvarchar(30) NULL,
-    ContactName nvarchar(120) NULL,
-    Phone nvarchar(30) NULL,
-    Email nvarchar(254) NULL,
-    Address nvarchar(300) NULL,
-    IsActive bit NOT NULL CONSTRAINT DF_Customers_IsActive DEFAULT 1
+CREATE TABLE IF NOT EXISTS dbo.customers (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    code varchar(30) NOT NULL UNIQUE,
+    name varchar(200) NOT NULL,
+    taxcode varchar(30),
+    contactname varchar(120),
+    phone varchar(30),
+    email varchar(254),
+    address varchar(300),
+    isactive boolean NOT NULL DEFAULT true
 );
 
-CREATE TABLE dbo.Products (
-    Id uniqueidentifier NOT NULL CONSTRAINT PK_Products PRIMARY KEY DEFAULT NEWSEQUENTIALID(),
-    Sku nvarchar(50) NOT NULL CONSTRAINT UQ_Products_Sku UNIQUE,
-    Name nvarchar(200) NOT NULL,
-    ImageKey nvarchar(50) NULL,
-    CategoryId uniqueidentifier NULL CONSTRAINT FK_Products_Categories REFERENCES dbo.Categories(Id),
-    Unit nvarchar(30) NOT NULL,
-    UnitCost decimal(18,2) NOT NULL CONSTRAINT DF_Products_UnitCost DEFAULT 0,
-    MinimumStock decimal(18,3) NOT NULL CONSTRAINT DF_Products_MinimumStock DEFAULT 0,
-    IsActive bit NOT NULL CONSTRAINT DF_Products_IsActive DEFAULT 1,
-    CreatedAt datetime2(3) NOT NULL CONSTRAINT DF_Products_CreatedAt DEFAULT SYSUTCDATETIME(),
-    CONSTRAINT CK_Products_UnitCost CHECK (UnitCost >= 0),
-    CONSTRAINT CK_Products_MinimumStock CHECK (MinimumStock >= 0)
+CREATE TABLE IF NOT EXISTS dbo.products (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    sku varchar(50) NOT NULL UNIQUE,
+    name varchar(200) NOT NULL,
+    imagekey varchar(50),
+    categoryid uuid REFERENCES dbo.categories(id),
+    unit varchar(30) NOT NULL,
+    unitcost numeric(18, 2) NOT NULL DEFAULT 0 CHECK (unitcost >= 0),
+    minimumstock numeric(18, 3) NOT NULL DEFAULT 0 CHECK (minimumstock >= 0),
+    isactive boolean NOT NULL DEFAULT true,
+    createdat timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE dbo.Users (
-    Id uniqueidentifier NOT NULL CONSTRAINT PK_Users PRIMARY KEY DEFAULT NEWSEQUENTIALID(),
-    Email nvarchar(254) NOT NULL CONSTRAINT UQ_Users_Email UNIQUE,
-    DisplayName nvarchar(150) NOT NULL,
-    PasswordHash nvarchar(100) NOT NULL,
-    Role varchar(30) NOT NULL,
-    WarehouseId uniqueidentifier NULL CONSTRAINT FK_Users_Warehouse REFERENCES dbo.Warehouses(Id),
-    IsActive bit NOT NULL CONSTRAINT DF_Users_IsActive DEFAULT 1,
-    LastLoginAt datetime2(3) NULL,
-    TokenVersion int NOT NULL CONSTRAINT DF_Users_TokenVersion DEFAULT 0,
-    CreatedAt datetime2(3) NOT NULL CONSTRAINT DF_Users_CreatedAt DEFAULT SYSUTCDATETIME(),
-    CONSTRAINT CK_Users_Role CHECK (Role IN ('Admin', 'WarehouseManager', 'WarehouseStaff', 'Accountant', 'Viewer')),
-    CONSTRAINT CK_Users_TokenVersion CHECK (TokenVersion >= 0),
-    CONSTRAINT CK_Users_WarehouseAssignment CHECK (
-        (Role IN ('WarehouseManager', 'WarehouseStaff') AND WarehouseId IS NOT NULL) OR
-        (Role IN ('Admin', 'Accountant', 'Viewer') AND WarehouseId IS NULL)
+CREATE TABLE IF NOT EXISTS dbo.users (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    email varchar(254) NOT NULL UNIQUE,
+    displayname varchar(150) NOT NULL,
+    passwordhash varchar(100) NOT NULL,
+    role varchar(30) NOT NULL CHECK (role IN ('Admin', 'WarehouseManager', 'WarehouseStaff', 'Accountant', 'Viewer')),
+    warehouseid uuid REFERENCES dbo.warehouses(id),
+    isactive boolean NOT NULL DEFAULT true,
+    lastloginat timestamptz,
+    tokenversion integer NOT NULL DEFAULT 0 CHECK (tokenversion >= 0),
+    createdat timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (
+        (role IN ('WarehouseManager', 'WarehouseStaff') AND warehouseid IS NOT NULL) OR
+        (role IN ('Admin', 'Accountant', 'Viewer') AND warehouseid IS NULL)
     )
 );
 
-CREATE TABLE dbo.PasswordResetTokens (
-    Id uniqueidentifier NOT NULL CONSTRAINT PK_PasswordResetTokens PRIMARY KEY DEFAULT NEWSEQUENTIALID(),
-    UserId uniqueidentifier NOT NULL CONSTRAINT FK_PasswordResetTokens_User REFERENCES dbo.Users(Id),
-    TokenHash binary(32) NOT NULL CONSTRAINT UQ_PasswordResetTokens_TokenHash UNIQUE,
-    CreatedAt datetime2(3) NOT NULL CONSTRAINT DF_PasswordResetTokens_CreatedAt DEFAULT SYSUTCDATETIME(),
-    ExpiresAt datetime2(3) NOT NULL,
-    UsedAt datetime2(3) NULL,
-    CONSTRAINT CK_PasswordResetTokens_Expiry CHECK (ExpiresAt > CreatedAt)
+CREATE TABLE IF NOT EXISTS dbo.passwordresettokens (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    userid uuid NOT NULL REFERENCES dbo.users(id),
+    tokenhash bytea NOT NULL UNIQUE CHECK (octet_length(tokenhash) = 32),
+    createdat timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expiresat timestamptz NOT NULL,
+    usedat timestamptz,
+    CHECK (expiresat > createdat)
 );
 
-CREATE INDEX IX_PasswordResetTokens_User_Used_Expires
-    ON dbo.PasswordResetTokens(UserId, UsedAt, ExpiresAt);
+CREATE INDEX IF NOT EXISTS ix_passwordresettokens_user_used_expires
+    ON dbo.passwordresettokens(userid, usedat, expiresat);
 
-CREATE TABLE dbo.Inventory (
-    WarehouseId uniqueidentifier NOT NULL CONSTRAINT FK_Inventory_Warehouse REFERENCES dbo.Warehouses(Id),
-    ProductId uniqueidentifier NOT NULL CONSTRAINT FK_Inventory_Product REFERENCES dbo.Products(Id),
-    Quantity decimal(18,3) NOT NULL CONSTRAINT DF_Inventory_Quantity DEFAULT 0,
-    UpdatedAt datetime2(3) NOT NULL CONSTRAINT DF_Inventory_UpdatedAt DEFAULT SYSUTCDATETIME(),
-    RowVersion rowversion NOT NULL,
-    CONSTRAINT PK_Inventory PRIMARY KEY (WarehouseId, ProductId),
-    CONSTRAINT CK_Inventory_Quantity CHECK (Quantity >= 0)
+CREATE TABLE IF NOT EXISTS dbo.inventory (
+    warehouseid uuid NOT NULL REFERENCES dbo.warehouses(id),
+    productid uuid NOT NULL REFERENCES dbo.products(id),
+    quantity numeric(18, 3) NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+    updatedat timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (warehouseid, productid)
 );
 
-CREATE TABLE dbo.Documents (
-    Id uniqueidentifier NOT NULL CONSTRAINT PK_Documents PRIMARY KEY,
-    DocumentNumber nvarchar(30) NOT NULL CONSTRAINT UQ_Documents_DocumentNumber UNIQUE,
-    Type varchar(20) NOT NULL,
-    Status varchar(20) NOT NULL,
-    SourceWarehouseId uniqueidentifier NULL CONSTRAINT FK_Documents_SourceWarehouse REFERENCES dbo.Warehouses(Id),
-    DestinationWarehouseId uniqueidentifier NULL CONSTRAINT FK_Documents_DestinationWarehouse REFERENCES dbo.Warehouses(Id),
-    SupplierId uniqueidentifier NULL CONSTRAINT FK_Documents_Supplier REFERENCES dbo.Suppliers(Id),
-    CustomerId uniqueidentifier NULL CONSTRAINT FK_Documents_Customer REFERENCES dbo.Customers(Id),
-    Reason nvarchar(500) NOT NULL,
-    Notes nvarchar(1000) NULL,
-    CreatedBy uniqueidentifier NOT NULL CONSTRAINT FK_Documents_CreatedBy REFERENCES dbo.Users(Id),
-    CreatedAt datetime2(3) NOT NULL CONSTRAINT DF_Documents_CreatedAt DEFAULT SYSUTCDATETIME(),
-    ReviewedBy uniqueidentifier NULL CONSTRAINT FK_Documents_ReviewedBy REFERENCES dbo.Users(Id),
-    ReviewedAt datetime2(3) NULL,
-    ReviewReason nvarchar(500) NULL,
-    CONSTRAINT CK_Documents_Type CHECK (Type IN ('Inbound', 'Outbound', 'Transfer', 'Stocktake')),
-    CONSTRAINT CK_Documents_Status CHECK (Status IN ('Draft', 'PendingApproval', 'Approved', 'Rejected', 'Cancelled')),
-    CONSTRAINT CK_Documents_Warehouses CHECK (
-        (Type = 'Inbound' AND DestinationWarehouseId IS NOT NULL AND SourceWarehouseId IS NULL) OR
-        (Type = 'Outbound' AND SourceWarehouseId IS NOT NULL AND DestinationWarehouseId IS NULL) OR
-        (Type = 'Transfer' AND SourceWarehouseId IS NOT NULL AND DestinationWarehouseId IS NOT NULL AND SourceWarehouseId <> DestinationWarehouseId) OR
-        (Type = 'Stocktake' AND SourceWarehouseId IS NOT NULL AND DestinationWarehouseId IS NULL)
+CREATE TABLE IF NOT EXISTS dbo.documents (
+    id uuid PRIMARY KEY,
+    documentnumber varchar(30) NOT NULL UNIQUE,
+    type varchar(20) NOT NULL CHECK (type IN ('Inbound', 'Outbound', 'Transfer', 'Stocktake')),
+    status varchar(20) NOT NULL CHECK (status IN ('Draft', 'PendingApproval', 'Approved', 'Rejected', 'Cancelled')),
+    sourcewarehouseid uuid REFERENCES dbo.warehouses(id),
+    destinationwarehouseid uuid REFERENCES dbo.warehouses(id),
+    supplierid uuid REFERENCES dbo.suppliers(id),
+    customerid uuid REFERENCES dbo.customers(id),
+    reason varchar(500) NOT NULL,
+    notes varchar(1000),
+    createdby uuid NOT NULL REFERENCES dbo.users(id),
+    createdat timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    reviewedby uuid REFERENCES dbo.users(id),
+    reviewedat timestamptz,
+    reviewreason varchar(500),
+    CHECK (
+        (type = 'Inbound' AND destinationwarehouseid IS NOT NULL AND sourcewarehouseid IS NULL) OR
+        (type = 'Outbound' AND sourcewarehouseid IS NOT NULL AND destinationwarehouseid IS NULL) OR
+        (type = 'Transfer' AND sourcewarehouseid IS NOT NULL AND destinationwarehouseid IS NOT NULL AND sourcewarehouseid <> destinationwarehouseid) OR
+        (type = 'Stocktake' AND sourcewarehouseid IS NOT NULL AND destinationwarehouseid IS NULL)
     ),
-    CONSTRAINT CK_Documents_Review CHECK (
-        (Status IN ('Approved', 'Rejected') AND ReviewedBy IS NOT NULL AND ReviewedAt IS NOT NULL AND ReviewReason IS NOT NULL) OR
-        (Status NOT IN ('Approved', 'Rejected') AND ReviewedBy IS NULL AND ReviewedAt IS NULL AND ReviewReason IS NULL)
+    CHECK (
+        (status IN ('Approved', 'Rejected') AND reviewedby IS NOT NULL AND reviewedat IS NOT NULL AND reviewreason IS NOT NULL) OR
+        (status NOT IN ('Approved', 'Rejected') AND reviewedby IS NULL AND reviewedat IS NULL AND reviewreason IS NULL)
     )
 );
 
-CREATE TABLE dbo.DocumentLines (
-    Id bigint IDENTITY(1,1) NOT NULL CONSTRAINT PK_DocumentLines PRIMARY KEY,
-    DocumentId uniqueidentifier NOT NULL CONSTRAINT FK_DocumentLines_Document REFERENCES dbo.Documents(Id),
-    ProductId uniqueidentifier NOT NULL CONSTRAINT FK_DocumentLines_Product REFERENCES dbo.Products(Id),
-    Quantity decimal(18,3) NOT NULL,
-    UnitCost decimal(18,2) NULL,
-    CONSTRAINT CK_DocumentLines_Quantity CHECK (Quantity >= 0),
-    CONSTRAINT CK_DocumentLines_UnitCost CHECK (UnitCost IS NULL OR UnitCost >= 0),
-    CONSTRAINT UQ_DocumentLines_Document_Product UNIQUE (DocumentId, ProductId)
+CREATE TABLE IF NOT EXISTS dbo.documentlines (
+    id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    documentid uuid NOT NULL REFERENCES dbo.documents(id),
+    productid uuid NOT NULL REFERENCES dbo.products(id),
+    quantity numeric(18, 3) NOT NULL CHECK (quantity >= 0),
+    unitcost numeric(18, 2) CHECK (unitcost IS NULL OR unitcost >= 0),
+    UNIQUE (documentid, productid)
 );
 
-CREATE TABLE dbo.StockMovements (
-    Id bigint IDENTITY(1,1) NOT NULL CONSTRAINT PK_StockMovements PRIMARY KEY,
-    DocumentId uniqueidentifier NOT NULL CONSTRAINT FK_StockMovements_Document REFERENCES dbo.Documents(Id),
-    WarehouseId uniqueidentifier NOT NULL CONSTRAINT FK_StockMovements_Warehouse REFERENCES dbo.Warehouses(Id),
-    ProductId uniqueidentifier NOT NULL CONSTRAINT FK_StockMovements_Product REFERENCES dbo.Products(Id),
-    QuantityDelta decimal(18,3) NOT NULL,
-    QuantityAfter decimal(18,3) NOT NULL,
-    CreatedBy uniqueidentifier NOT NULL CONSTRAINT FK_StockMovements_User REFERENCES dbo.Users(Id),
-    CreatedAt datetime2(3) NOT NULL CONSTRAINT DF_StockMovements_CreatedAt DEFAULT SYSUTCDATETIME(),
-    CONSTRAINT CK_StockMovements_Delta CHECK (QuantityDelta <> 0),
-    CONSTRAINT CK_StockMovements_After CHECK (QuantityAfter >= 0)
+CREATE TABLE IF NOT EXISTS dbo.stockmovements (
+    id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    documentid uuid NOT NULL REFERENCES dbo.documents(id),
+    warehouseid uuid NOT NULL REFERENCES dbo.warehouses(id),
+    productid uuid NOT NULL REFERENCES dbo.products(id),
+    quantitydelta numeric(18, 3) NOT NULL CHECK (quantitydelta <> 0),
+    quantityafter numeric(18, 3) NOT NULL CHECK (quantityafter >= 0),
+    createdby uuid NOT NULL REFERENCES dbo.users(id),
+    createdat timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE dbo.ActivityLogs (
-    Id bigint IDENTITY(1,1) NOT NULL CONSTRAINT PK_ActivityLogs PRIMARY KEY,
-    UserId uniqueidentifier NOT NULL CONSTRAINT FK_ActivityLogs_User REFERENCES dbo.Users(Id),
-    Action varchar(60) NOT NULL,
-    EntityType varchar(40) NOT NULL,
-    EntityId uniqueidentifier NULL,
-    Details nvarchar(1000) NULL,
-    CreatedAt datetime2(3) NOT NULL CONSTRAINT DF_ActivityLogs_CreatedAt DEFAULT SYSUTCDATETIME()
+CREATE TABLE IF NOT EXISTS dbo.activitylogs (
+    id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    userid uuid NOT NULL REFERENCES dbo.users(id),
+    action varchar(60) NOT NULL,
+    entitytype varchar(40) NOT NULL,
+    entityid uuid,
+    details varchar(1000),
+    createdat timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE dbo.DocumentCounters (
-    DocumentType varchar(20) NOT NULL,
-    CounterDate date NOT NULL,
-    LastValue int NOT NULL,
-    CONSTRAINT PK_DocumentCounters PRIMARY KEY (DocumentType, CounterDate),
-    CONSTRAINT CK_DocumentCounters_LastValue CHECK (LastValue > 0)
+CREATE TABLE IF NOT EXISTS dbo.documentcounters (
+    documenttype varchar(20) NOT NULL,
+    counterdate date NOT NULL,
+    lastvalue integer NOT NULL CHECK (lastvalue > 0),
+    PRIMARY KEY (documenttype, counterdate)
 );
-GO
 
-CREATE INDEX IX_Inventory_Product ON dbo.Inventory(ProductId, WarehouseId) INCLUDE (Quantity);
-CREATE INDEX IX_Products_Name ON dbo.Products(Name) INCLUDE (Sku, CategoryId, Unit, UnitCost, MinimumStock) WHERE IsActive = 1;
-CREATE INDEX IX_Documents_Status_CreatedAt ON dbo.Documents(Status, CreatedAt DESC) INCLUDE (Type, SourceWarehouseId, DestinationWarehouseId);
-CREATE INDEX IX_Documents_Warehouse_CreatedAt ON dbo.Documents(SourceWarehouseId, CreatedAt DESC);
-CREATE INDEX IX_StockMovements_Product_CreatedAt ON dbo.StockMovements(ProductId, CreatedAt DESC) INCLUDE (WarehouseId, QuantityDelta, QuantityAfter);
-CREATE INDEX IX_ActivityLogs_CreatedAt ON dbo.ActivityLogs(CreatedAt DESC) INCLUDE (UserId, Action, EntityType, EntityId);
-GO
+CREATE INDEX IF NOT EXISTS ix_inventory_product ON dbo.inventory(productid, warehouseid) INCLUDE (quantity);
+CREATE INDEX IF NOT EXISTS ix_products_name ON dbo.products(name) INCLUDE (sku, categoryid, unit, unitcost, minimumstock) WHERE isactive = true;
+CREATE INDEX IF NOT EXISTS ix_documents_status_createdat ON dbo.documents(status, createdat DESC) INCLUDE (type, sourcewarehouseid, destinationwarehouseid);
+CREATE INDEX IF NOT EXISTS ix_documents_warehouse_createdat ON dbo.documents(sourcewarehouseid, createdat DESC);
+CREATE INDEX IF NOT EXISTS ix_stockmovements_product_createdat ON dbo.stockmovements(productid, createdat DESC) INCLUDE (warehouseid, quantitydelta, quantityafter);
+CREATE INDEX IF NOT EXISTS ix_activitylogs_createdat ON dbo.activitylogs(createdat DESC) INCLUDE (userid, action, entitytype, entityid);
 
-CREATE OR ALTER TRIGGER dbo.TR_Documents_ProtectFinal
-ON dbo.Documents
-AFTER UPDATE
-AS
+CREATE OR REPLACE FUNCTION dbo.protect_final_document()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
 BEGIN
-    SET NOCOUNT ON;
-    IF EXISTS (
-        SELECT 1
-        FROM deleted d
-        JOIN inserted i ON i.Id = d.Id
-        WHERE d.Status IN ('Approved', 'Rejected', 'Cancelled')
-           OR NOT (
-               (d.Status = 'Draft' AND i.Status IN ('Draft', 'PendingApproval', 'Cancelled')) OR
-               (d.Status = 'PendingApproval' AND i.Status IN ('PendingApproval', 'Approved', 'Rejected', 'Cancelled'))
-           )
-    )
-    BEGIN
-        ;THROW 51002, 'Finalized documents cannot be edited.', 1;
-    END;
+    IF OLD.status IN ('Approved', 'Rejected', 'Cancelled')
+       OR NOT (
+           (OLD.status = 'Draft' AND NEW.status IN ('Draft', 'PendingApproval', 'Cancelled')) OR
+           (OLD.status = 'PendingApproval' AND NEW.status IN ('PendingApproval', 'Approved', 'Rejected', 'Cancelled'))
+       ) THEN
+        RAISE EXCEPTION 'Finalized documents cannot be edited.' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
 END;
-GO
+$$;
 
-CREATE OR ALTER TRIGGER dbo.TR_DocumentLines_ValidateAndProtect
-ON dbo.DocumentLines
-AFTER INSERT, UPDATE, DELETE
-AS
+DROP TRIGGER IF EXISTS tr_documents_protect_final ON dbo.documents;
+CREATE TRIGGER tr_documents_protect_final
+BEFORE UPDATE ON dbo.documents
+FOR EACH ROW EXECUTE FUNCTION dbo.protect_final_document();
+
+CREATE OR REPLACE FUNCTION dbo.validate_document_line()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    target_document_id uuid;
+    target_status varchar(20);
+    target_type varchar(20);
 BEGIN
-    SET NOCOUNT ON;
-    IF EXISTS (
-        SELECT 1
-        FROM inserted i
-        JOIN dbo.Documents d ON d.Id = i.DocumentId
-        WHERE d.Status IN ('Approved', 'Rejected', 'Cancelled')
-    ) OR EXISTS (
-        SELECT 1
-        FROM deleted dline
-        JOIN dbo.Documents d ON d.Id = dline.DocumentId
-        WHERE d.Status IN ('Approved', 'Rejected', 'Cancelled')
-    )
-    BEGIN
-        ;THROW 51003, 'Lines on finalized documents cannot be edited.', 1;
-    END;
-
-    IF EXISTS (
-        SELECT 1
-        FROM inserted i
-        JOIN dbo.Documents d ON d.Id = i.DocumentId
-        WHERE d.Type <> 'Stocktake' AND i.Quantity <= 0
-    )
-    BEGIN
-        ;THROW 51004, 'Non-stocktake document quantities must be positive.', 1;
-    END;
+    target_document_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.documentid ELSE NEW.documentid END;
+    SELECT status, type INTO target_status, target_type
+    FROM dbo.documents WHERE id = target_document_id FOR UPDATE;
+    IF target_status IN ('Approved', 'Rejected', 'Cancelled') THEN
+        RAISE EXCEPTION 'Lines on finalized documents cannot be edited.' USING ERRCODE = '23514';
+    END IF;
+    IF TG_OP <> 'DELETE' AND target_type <> 'Stocktake' AND NEW.quantity <= 0 THEN
+        RAISE EXCEPTION 'Non-stocktake document quantities must be positive.' USING ERRCODE = '23514';
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
 END;
-GO
+$$;
 
-CREATE OR ALTER PROCEDURE dbo.CreateDocumentNumber
-    @Type varchar(20),
-    @DocumentNumber nvarchar(30) OUTPUT
-WITH EXECUTE AS OWNER
-AS
+DROP TRIGGER IF EXISTS tr_documentlines_validate_and_protect ON dbo.documentlines;
+CREATE TRIGGER tr_documentlines_validate_and_protect
+BEFORE INSERT OR UPDATE OR DELETE ON dbo.documentlines
+FOR EACH ROW EXECUTE FUNCTION dbo.validate_document_line();
+
+CREATE OR REPLACE FUNCTION dbo.apply_inventory_delta(
+    target_document_id uuid,
+    target_warehouse_id uuid,
+    target_product_id uuid,
+    delta numeric(18, 3),
+    actor_id uuid
+)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    current_quantity numeric(18, 3);
+    next_quantity numeric(18, 3);
 BEGIN
-    SET NOCOUNT ON;
-    DECLARE @today date = CONVERT(date, SYSUTCDATETIME());
-    DECLARE @next int;
-    DECLARE @updated TABLE (LastValue int);
-
-    UPDATE dbo.DocumentCounters WITH (UPDLOCK, SERIALIZABLE)
-        SET LastValue = LastValue + 1
-        OUTPUT inserted.LastValue INTO @updated
-        WHERE DocumentType = @Type AND CounterDate = @today;
-
-    IF EXISTS (SELECT 1 FROM @updated)
-        SELECT TOP (1) @next = LastValue FROM @updated;
-    ELSE
-    BEGIN
-        INSERT INTO dbo.DocumentCounters (DocumentType, CounterDate, LastValue) VALUES (@Type, @today, 1);
-        SET @next = 1;
-    END;
-
-    DECLARE @prefix varchar(2) = CASE @Type
-        WHEN 'Inbound' THEN 'PN'
-        WHEN 'Outbound' THEN 'PX'
-        WHEN 'Transfer' THEN 'CK'
-        ELSE 'KK'
-    END;
-    DECLARE @suffix varchar(11) = CASE
-        WHEN @next < 10000 THEN RIGHT(CONCAT('0000', @next), 4)
-        ELSE CONVERT(varchar(11), @next)
-    END;
-    SET @DocumentNumber = CONCAT(@prefix, '-', CONVERT(char(8), @today, 112), '-', @suffix);
-END;
-GO
-
-CREATE OR ALTER TRIGGER dbo.TR_Documents_ApplyInventory
-ON dbo.Documents
-WITH EXECUTE AS OWNER
-AFTER UPDATE
-AS
-BEGIN
-    SET NOCOUNT ON;
-    IF NOT UPDATE(Status) RETURN;
-
-    DECLARE @changed TABLE (
-        DocumentId uniqueidentifier PRIMARY KEY,
-        Type varchar(20),
-        SourceWarehouseId uniqueidentifier NULL,
-        DestinationWarehouseId uniqueidentifier NULL,
-        ReviewedBy uniqueidentifier
+    IF delta = 0 THEN
+        RETURN;
+    END IF;
+    INSERT INTO dbo.inventory (warehouseid, productid, quantity)
+    VALUES (target_warehouse_id, target_product_id, 0)
+    ON CONFLICT (warehouseid, productid) DO NOTHING;
+    SELECT quantity INTO current_quantity
+    FROM dbo.inventory
+    WHERE warehouseid = target_warehouse_id AND productid = target_product_id
+    FOR UPDATE;
+    next_quantity := current_quantity + delta;
+    IF next_quantity < 0 THEN
+        RAISE EXCEPTION 'Insufficient inventory for this document.' USING ERRCODE = '23514';
+    END IF;
+    UPDATE dbo.inventory
+    SET quantity = next_quantity, updatedat = CURRENT_TIMESTAMP
+    WHERE warehouseid = target_warehouse_id AND productid = target_product_id;
+    INSERT INTO dbo.stockmovements (
+        documentid, warehouseid, productid, quantitydelta, quantityafter, createdby
+    ) VALUES (
+        target_document_id, target_warehouse_id, target_product_id, delta, next_quantity, actor_id
     );
-    INSERT INTO @changed (DocumentId, Type, SourceWarehouseId, DestinationWarehouseId, ReviewedBy)
-    SELECT i.Id, i.Type, i.SourceWarehouseId, i.DestinationWarehouseId, i.ReviewedBy
-    FROM inserted i
-    JOIN deleted d ON d.Id = i.Id
-    WHERE i.Status = 'Approved' AND d.Status <> 'Approved';
-
-    IF NOT EXISTS (SELECT 1 FROM @changed) RETURN;
-
-    DECLARE @movements TABLE (
-        DocumentId uniqueidentifier,
-        WarehouseId uniqueidentifier,
-        ProductId uniqueidentifier,
-        QuantityDelta decimal(18,3),
-        ReviewedBy uniqueidentifier
-    );
-
-    INSERT INTO @movements
-    SELECT c.DocumentId, c.DestinationWarehouseId, l.ProductId, l.Quantity, c.ReviewedBy
-    FROM @changed c JOIN dbo.DocumentLines l ON l.DocumentId = c.DocumentId
-    WHERE c.Type = 'Inbound';
-
-    INSERT INTO @movements
-    SELECT c.DocumentId, c.SourceWarehouseId, l.ProductId, -l.Quantity, c.ReviewedBy
-    FROM @changed c JOIN dbo.DocumentLines l ON l.DocumentId = c.DocumentId
-    WHERE c.Type IN ('Outbound', 'Transfer');
-
-    INSERT INTO @movements
-    SELECT c.DocumentId, c.DestinationWarehouseId, l.ProductId, l.Quantity, c.ReviewedBy
-    FROM @changed c JOIN dbo.DocumentLines l ON l.DocumentId = c.DocumentId
-    WHERE c.Type = 'Transfer';
-
-    INSERT INTO @movements
-    SELECT c.DocumentId, c.SourceWarehouseId, l.ProductId, l.Quantity - COALESCE(i.Quantity, 0), c.ReviewedBy
-    FROM @changed c
-    JOIN dbo.DocumentLines l ON l.DocumentId = c.DocumentId
-    LEFT JOIN dbo.Inventory i WITH (UPDLOCK, HOLDLOCK)
-        ON i.WarehouseId = c.SourceWarehouseId AND i.ProductId = l.ProductId
-    WHERE c.Type = 'Stocktake' AND l.Quantity <> COALESCE(i.Quantity, 0);
-
-    DECLARE @totals TABLE (
-        WarehouseId uniqueidentifier,
-        ProductId uniqueidentifier,
-        QuantityDelta decimal(18,3),
-        PRIMARY KEY (WarehouseId, ProductId)
-    );
-    INSERT INTO @totals (WarehouseId, ProductId, QuantityDelta)
-    SELECT WarehouseId, ProductId, SUM(QuantityDelta)
-    FROM @movements
-    GROUP BY WarehouseId, ProductId;
-
-    IF EXISTS (
-        SELECT 1 FROM @totals t
-        LEFT JOIN dbo.Inventory i WITH (UPDLOCK, HOLDLOCK)
-            ON i.WarehouseId = t.WarehouseId AND i.ProductId = t.ProductId
-        WHERE COALESCE(i.Quantity, 0) + t.QuantityDelta < 0
-    )
-        THROW 51001, 'Insufficient inventory for this document.', 1;
-
-    UPDATE i
-        SET Quantity = i.Quantity + t.QuantityDelta, UpdatedAt = SYSUTCDATETIME()
-    FROM dbo.Inventory i
-    JOIN @totals t ON t.WarehouseId = i.WarehouseId AND t.ProductId = i.ProductId;
-
-    INSERT INTO dbo.Inventory (WarehouseId, ProductId, Quantity)
-    SELECT t.WarehouseId, t.ProductId, t.QuantityDelta
-    FROM @totals t
-    WHERE t.QuantityDelta > 0
-      AND NOT EXISTS (
-          SELECT 1 FROM dbo.Inventory i WITH (UPDLOCK, HOLDLOCK)
-          WHERE i.WarehouseId = t.WarehouseId AND i.ProductId = t.ProductId
-      );
-
-    INSERT INTO dbo.StockMovements (DocumentId, WarehouseId, ProductId, QuantityDelta, QuantityAfter, CreatedBy)
-    SELECT m.DocumentId, m.WarehouseId, m.ProductId, m.QuantityDelta, i.Quantity, m.ReviewedBy
-    FROM @movements m
-    JOIN dbo.Inventory i ON i.WarehouseId = m.WarehouseId AND i.ProductId = m.ProductId
-    WHERE m.QuantityDelta <> 0;
 END;
-GO
+$$;
 
-INSERT INTO dbo.Warehouses (Code, Name, Address) VALUES
-    ('WH-HCM', N'Kho trung tâm', N'TP. Hồ Chí Minh'),
-    ('WH-HN', N'Kho Hà Nội', N'Long Biên, Hà Nội'),
-    ('WH-DN', N'Kho Đà Nẵng', N'Hải Châu, Đà Nẵng');
-GO
-
-CREATE OR ALTER TRIGGER dbo.TR_StockMovements_Immutable
-ON dbo.StockMovements
-AFTER UPDATE, DELETE
-AS
+CREATE OR REPLACE FUNCTION dbo.post_approved_document()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    line record;
+    current_quantity numeric(18, 3);
 BEGIN
-    SET NOCOUNT ON;
-    ;THROW 51005, 'Stock movement records are immutable.', 1;
+    IF OLD.status = 'Approved' OR NEW.status <> 'Approved' THEN
+        RETURN NEW;
+    END IF;
+    FOR line IN
+        SELECT productid, quantity FROM dbo.documentlines WHERE documentid = NEW.id
+    LOOP
+        IF NEW.type = 'Inbound' THEN
+            PERFORM dbo.apply_inventory_delta(NEW.id, NEW.destinationwarehouseid, line.productid, line.quantity, NEW.reviewedby);
+        ELSIF NEW.type IN ('Outbound', 'Transfer') THEN
+            PERFORM dbo.apply_inventory_delta(NEW.id, NEW.sourcewarehouseid, line.productid, -line.quantity, NEW.reviewedby);
+            IF NEW.type = 'Transfer' THEN
+                PERFORM dbo.apply_inventory_delta(NEW.id, NEW.destinationwarehouseid, line.productid, line.quantity, NEW.reviewedby);
+            END IF;
+        ELSIF NEW.type = 'Stocktake' THEN
+            INSERT INTO dbo.inventory (warehouseid, productid, quantity)
+            VALUES (NEW.sourcewarehouseid, line.productid, 0)
+            ON CONFLICT (warehouseid, productid) DO NOTHING;
+            SELECT quantity INTO current_quantity
+            FROM dbo.inventory
+            WHERE warehouseid = NEW.sourcewarehouseid AND productid = line.productid
+            FOR UPDATE;
+            PERFORM dbo.apply_inventory_delta(
+                NEW.id, NEW.sourcewarehouseid, line.productid,
+                line.quantity - current_quantity, NEW.reviewedby
+            );
+        END IF;
+    END LOOP;
+    RETURN NEW;
 END;
-GO
+$$;
 
-CREATE OR ALTER TRIGGER dbo.TR_ActivityLogs_Immutable
-ON dbo.ActivityLogs
-AFTER UPDATE, DELETE
-AS
+DROP TRIGGER IF EXISTS tr_documents_apply_inventory ON dbo.documents;
+CREATE TRIGGER tr_documents_apply_inventory
+AFTER UPDATE OF status ON dbo.documents
+FOR EACH ROW
+WHEN (OLD.status IS DISTINCT FROM NEW.status AND NEW.status = 'Approved')
+EXECUTE FUNCTION dbo.post_approved_document();
+
+CREATE OR REPLACE FUNCTION dbo.prevent_immutable_record_change()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
 BEGIN
-    SET NOCOUNT ON;
-    ;THROW 51006, 'Activity log records are immutable.', 1;
+    RAISE EXCEPTION 'Audit and stock movement records are immutable.' USING ERRCODE = '23514';
 END;
-GO
+$$;
+
+DROP TRIGGER IF EXISTS tr_stockmovements_immutable ON dbo.stockmovements;
+CREATE TRIGGER tr_stockmovements_immutable
+BEFORE UPDATE OR DELETE ON dbo.stockmovements
+FOR EACH ROW EXECUTE FUNCTION dbo.prevent_immutable_record_change();
+
+DROP TRIGGER IF EXISTS tr_activitylogs_immutable ON dbo.activitylogs;
+CREATE TRIGGER tr_activitylogs_immutable
+BEFORE UPDATE OR DELETE ON dbo.activitylogs
+FOR EACH ROW EXECUTE FUNCTION dbo.prevent_immutable_record_change();
+
+INSERT INTO dbo.warehouses (code, name, address) VALUES
+    ('WH-HCM', 'Kho trung tâm', 'TP. Hồ Chí Minh'),
+    ('WH-HN', 'Kho Hà Nội', 'Long Biên, Hà Nội'),
+    ('WH-DN', 'Kho Đà Nẵng', 'Hải Châu, Đà Nẵng')
+ON CONFLICT (code) DO NOTHING;

@@ -1,37 +1,23 @@
-USE WarehouseManagement;
-GO
+-- Run as the database owner after database/schema.sql.
+-- Provision a password for this role through your database provider, not in this file.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'wms_app') THEN
+        CREATE ROLE wms_app LOGIN;
+    END IF;
+END;
+$$;
 
-IF DATABASE_PRINCIPAL_ID(N'wms_app') IS NULL
-    CREATE ROLE wms_app;
-GO
+DO $$
+BEGIN
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO wms_app', current_database());
+END;
+$$;
+GRANT USAGE ON SCHEMA dbo TO wms_app;
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA dbo TO wms_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA dbo TO wms_app;
 
-GRANT SELECT ON dbo.Warehouses TO wms_app;
-GRANT SELECT ON dbo.Categories TO wms_app;
-GRANT SELECT ON dbo.Suppliers TO wms_app;
-GRANT SELECT ON dbo.Customers TO wms_app;
-GRANT SELECT ON dbo.Products TO wms_app;
-GRANT SELECT ON dbo.Users TO wms_app;
-GRANT SELECT, INSERT ON dbo.PasswordResetTokens TO wms_app;
-GRANT UPDATE (UsedAt) ON dbo.PasswordResetTokens TO wms_app;
-GRANT SELECT ON dbo.Inventory TO wms_app;
-GRANT SELECT ON dbo.Documents TO wms_app;
-GRANT SELECT ON dbo.DocumentLines TO wms_app;
-GRANT SELECT ON dbo.StockMovements TO wms_app;
-GRANT SELECT ON dbo.ActivityLogs TO wms_app;
-
-GRANT INSERT, UPDATE ON dbo.Categories TO wms_app;
-GRANT INSERT, UPDATE ON dbo.Warehouses TO wms_app;
-GRANT INSERT, UPDATE ON dbo.Suppliers TO wms_app;
-GRANT INSERT, UPDATE ON dbo.Customers TO wms_app;
-GRANT INSERT, UPDATE ON dbo.Products TO wms_app;
-GRANT INSERT ON dbo.Documents TO wms_app;
-GRANT UPDATE (Status, ReviewedBy, ReviewedAt, ReviewReason) ON dbo.Documents TO wms_app;
-GRANT INSERT ON dbo.DocumentLines TO wms_app;
-GRANT INSERT ON dbo.ActivityLogs TO wms_app;
--- Required for login tracking, password changes, and account activation/deactivation.
-GRANT UPDATE (LastLoginAt, PasswordHash, IsActive, TokenVersion) ON dbo.Users TO wms_app;
-GRANT EXECUTE ON dbo.CreateDocumentNumber TO wms_app;
-
--- Required by the Admin-only account creation API and initial administrator bootstrap.
-GRANT INSERT ON dbo.Users TO wms_app;
-GO
+ALTER DEFAULT PRIVILEGES IN SCHEMA dbo
+    GRANT SELECT, INSERT, UPDATE ON TABLES TO wms_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA dbo
+    GRANT USAGE, SELECT ON SEQUENCES TO wms_app;

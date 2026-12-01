@@ -1,52 +1,94 @@
-import defaultSql from 'mssql'
-import type * as Sql from 'mssql'
+import { Pool, types, type PoolClient, type PoolConfig, type QueryResultRow } from 'pg'
 
-const trustedSqlModule = 'mssql/msnodesqlv8.js'
-const sql: typeof defaultSql = process.env.DB_TRUSTED_CONNECTION === 'true'
-  ? (await import(trustedSqlModule)).default as typeof defaultSql
-  : defaultSql
+const canonicalColumnNames = [
+  'Id', 'Email', 'DisplayName', 'PasswordHash', 'Role', 'WarehouseId', 'IsActive',
+  'TokenVersion', 'LastLoginAt', 'CreatedAt', 'Code', 'Name', 'Address', 'ParentId',
+  'TaxCode', 'ContactName', 'Phone', 'Sku', 'ImageKey', 'CategoryId', 'Unit',
+  'UnitCost', 'MinimumStock', 'Category', 'CategoryName', 'Warehouse', 'WarehouseName',
+  'Quantity', 'UpdatedAt', 'StockValue', 'StockStatus', 'DocumentNumber', 'Type',
+  'Status', 'Reason', 'SourceWarehouse', 'DestinationWarehouse', 'CreatedBy',
+  'ReviewedBy', 'ReviewedAt', 'ReviewReason', 'ParentName', 'Lines', 'Notes', 'SourceWarehouseId',
+  'DestinationWarehouseId', 'SupplierId', 'CustomerId', 'DocumentId', 'ProductId',
+  'UnitCost', 'QuantityDelta', 'QuantityAfter', 'Action', 'EntityType', 'EntityId',
+  'Details', 'PerformedBy', 'WarehouseCode', 'Product', 'ProductName', 'ImageUsage',
+  'ActiveAdmins', 'activeProducts', 'activeWarehouses', 'pendingDocuments',
+  'inventoryValue', 'Count', 'Day', 'total',
+] as const
 
-let poolPromise: Promise<Sql.ConnectionPool> | undefined
+const canonicalColumns = new Map(
+  canonicalColumnNames.map((name) => [name.toLowerCase(), name]),
+)
+types.setTypeParser(1700, (value) => Number(value))
 
-export function getPool(): Promise<Sql.ConnectionPool> {
-  if (!poolPromise) {
-    const server = process.env.DB_SERVER
-    const database = process.env.DB_DATABASE
-    const user = process.env.DB_USER
-    const password = process.env.DB_PASSWORD
-    const trustedConnection = process.env.DB_TRUSTED_CONNECTION === 'true'
-
-    if (!server || !database || (!trustedConnection && (!user || !password))) {
-      throw new Error('Missing required database connection configuration')
-    }
-
-    const config: Sql.config = {
-      server,
-      database,
-      ...(trustedConnection ? {} : { user, password }),
-      port: Number(process.env.DB_PORT ?? 1433),
-      options: {
-        encrypt: process.env.DB_ENCRYPT !== 'false',
-        trustServerCertificate: process.env.DB_TRUST_SERVER_CERTIFICATE === 'true',
-        enableArithAbort: true,
-        ...(trustedConnection ? {
-          trustedConnection: true,
-          ...(process.env.DB_INSTANCE ? { instanceName: process.env.DB_INSTANCE } : {}),
-        } : {}),
-      },
-      ...(trustedConnection ? { driver: 'msnodesqlv8' } : {}),
-      pool: { max: 10, min: 0, idleTimeoutMillis: 30000 },
-      connectionTimeout: 15000,
-      requestTimeout: 30000,
-    }
-    const connecting = new sql.ConnectionPool(config).connect().catch((error: unknown) => {
-      poolPromise = undefined
-      throw error
-    })
-    poolPromise = connecting
-    return connecting
-  }
-  return poolPromise
+export type QueryResult<Row extends QueryResultRow = QueryResultRow> = {
+  rows: Row[]
+  rowCount: number
 }
 
-export { sql }
+export type DatabaseClient = Pick<Pool, 'query'> | Pick<PoolClient, 'query'>
+export type IsolationLevel = 'READ COMMITTED' | 'SERIALIZABLE'
+
+let pool: Pool | undefined
+
+export function getPool(): Pool {
+  if (!pool) {
+    const connectionString = process.env.DATABASE_URL
+    if (!connectionString) {
+      throw new Error('DATABASE_URL must be configured')
+    }
+
+    const config: PoolConfig = {
+      connectionString,
+      max: process.env.VERCEL === '1' ? 1 : 10,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 15000,
+    }
+    pool = new Pool(config)
+    pool.on('error', (error) => {
+      console.error('Unexpected PostgreSQL pool error', error)
+    })
+  }
+  return pool
+}
+
+export async function query<Row extends QueryResultRow = QueryResultRow>(
+  client: DatabaseClient,
+  text: string,
+  values: unknown[] = [],
+): Promise<QueryResult<Row>> {
+  const result = await client.query<Row>(text, values)
+  const rows = result.rows.map((row) => Object.fromEntries(
+    Object.entries(row).map(([key, value]) => [canonicalColumns.get(key.toLowerCase()) ?? key, value]),
+  ) as Row)
+  return { rows, rowCount: result.rowCount ?? 0 }
+}
+
+export async function withTransaction<T>(
+  action: (client: PoolClient) => Promise<T>,
+  isolationLevel: IsolationLevel = 'READ COMMITTED',
+): Promise<T> {
+  const client = await getPool().connect()
+  try {
+    await client.query(`BEGIN ISOLATION LEVEL ${isolationLevel}`)
+    const result = await action(client)
+    await client.query('COMMIT')
+    return result
+  } catch (error) {
+    try {
+      await client.query('ROLLBACK')
+    } catch (rollbackError) {
+      console.error('Failed to roll back database transaction', rollbackError)
+    }
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+export async function closePool(): Promise<void> {
+  if (pool) {
+    const currentPool = pool
+    pool = undefined
+    await currentPool.end()
+  }
+}

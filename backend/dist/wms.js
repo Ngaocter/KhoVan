@@ -2,67 +2,66 @@ import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { z } from 'zod';
 import { authenticate, authorize } from './auth.js';
-import { getPool, sql } from './db.js';
-import { sqlUniqueIdentifierSchema } from './ids.js';
+import { getPool, query, withTransaction } from './db.js';
+import { uuidSchema } from './ids.js';
 import { deleteProductImage, saveProductImage } from './product-image-storage.js';
 import { canManageCatalog, canSeeFinancialData, canViewCatalog, canViewDocuments, canViewReports, } from './permissions.js';
 import { isProductImageKey, isUploadedProductImageKey, productImageExtension, } from './product-images.js';
 const catalogDefinitions = {
     categories: {
-        table: 'Categories',
-        select: `SELECT c.Id, c.Code, c.Name, c.ParentId, p.Name AS ParentName, c.IsActive FROM dbo.Categories c LEFT JOIN dbo.Categories p ON p.Id = c.ParentId`,
-        fields: { code: 'Code', name: 'Name', parentId: 'ParentId' },
-        schema: z.object({ code: z.string().trim().min(1).max(30), name: z.string().trim().min(1).max(120), parentId: sqlUniqueIdentifierSchema.nullable().optional() }),
-        types: { code: sql.NVarChar(30), name: sql.NVarChar(120), parentId: sql.UniqueIdentifier },
+        table: 'categories',
+        select: 'SELECT c.id, c.code, c.name, c.parentid, p.name AS parentname, c.isactive FROM dbo.categories c LEFT JOIN dbo.categories p ON p.id = c.parentid',
+        fields: { code: 'code', name: 'name', parentId: 'parentid' },
+        schema: z.object({ code: z.string().trim().min(1).max(30), name: z.string().trim().min(1).max(120), parentId: uuidSchema.nullable().optional() }),
     },
     warehouses: {
-        table: 'Warehouses',
-        select: `SELECT Id, Code, Name, Address, IsActive, CreatedAt FROM dbo.Warehouses`,
-        fields: { code: 'Code', name: 'Name', address: 'Address' },
+        table: 'warehouses',
+        select: 'SELECT id, code, name, address, isactive, createdat FROM dbo.warehouses',
+        fields: { code: 'code', name: 'name', address: 'address' },
         schema: z.object({ code: z.string().trim().min(1).max(30), name: z.string().trim().min(1).max(150), address: z.string().max(300).nullable().optional() }),
-        types: { code: sql.NVarChar(30), name: sql.NVarChar(150), address: sql.NVarChar(300) },
     },
     suppliers: {
-        table: 'Suppliers',
-        select: `SELECT Id, Code, Name, TaxCode, ContactName, Phone, Email, Address, IsActive FROM dbo.Suppliers`,
-        fields: { code: 'Code', name: 'Name', taxCode: 'TaxCode', contactName: 'ContactName', phone: 'Phone', email: 'Email', address: 'Address' },
+        table: 'suppliers',
+        select: 'SELECT id, code, name, taxcode, contactname, phone, email, address, isactive FROM dbo.suppliers',
+        fields: { code: 'code', name: 'name', taxCode: 'taxcode', contactName: 'contactname', phone: 'phone', email: 'email', address: 'address' },
         schema: z.object({
             code: z.string().trim().min(1).max(30), name: z.string().trim().min(1).max(200),
             taxCode: z.string().max(30).nullable().optional(), contactName: z.string().max(120).nullable().optional(),
             phone: z.string().max(30).nullable().optional(), email: z.string().email().max(254).nullable().optional(),
             address: z.string().max(300).nullable().optional(),
         }),
-        types: { code: sql.NVarChar(30), name: sql.NVarChar(200), taxCode: sql.NVarChar(30), contactName: sql.NVarChar(120), phone: sql.NVarChar(30), email: sql.NVarChar(254), address: sql.NVarChar(300) },
     },
     customers: {
-        table: 'Customers',
-        select: `SELECT Id, Code, Name, TaxCode, ContactName, Phone, Email, Address, IsActive FROM dbo.Customers`,
-        fields: { code: 'Code', name: 'Name', taxCode: 'TaxCode', contactName: 'ContactName', phone: 'Phone', email: 'Email', address: 'Address' },
+        table: 'customers',
+        select: 'SELECT id, code, name, taxcode, contactname, phone, email, address, isactive FROM dbo.customers',
+        fields: { code: 'code', name: 'name', taxCode: 'taxcode', contactName: 'contactname', phone: 'phone', email: 'email', address: 'address' },
         schema: z.object({
             code: z.string().trim().min(1).max(30), name: z.string().trim().min(1).max(200),
             taxCode: z.string().max(30).nullable().optional(), contactName: z.string().max(120).nullable().optional(),
             phone: z.string().max(30).nullable().optional(), email: z.string().email().max(254).nullable().optional(),
             address: z.string().max(300).nullable().optional(),
         }),
-        types: { code: sql.NVarChar(30), name: sql.NVarChar(200), taxCode: sql.NVarChar(30), contactName: sql.NVarChar(120), phone: sql.NVarChar(30), email: sql.NVarChar(254), address: sql.NVarChar(300) },
     },
     products: {
-        table: 'Products',
-        select: `SELECT p.Id, p.Sku, p.Name, p.ImageKey, p.CategoryId, c.Name AS CategoryName, p.Unit, p.UnitCost, p.MinimumStock, p.IsActive, COALESCE(SUM(i.Quantity), 0) AS Quantity FROM dbo.Products p LEFT JOIN dbo.Categories c ON c.Id = p.CategoryId LEFT JOIN dbo.Inventory i ON i.ProductId = p.Id AND (@warehouseId IS NULL OR i.WarehouseId = @warehouseId) GROUP BY p.Id, p.Sku, p.Name, p.ImageKey, p.CategoryId, c.Name, p.Unit, p.UnitCost, p.MinimumStock, p.IsActive`,
-        fields: { sku: 'Sku', name: 'Name', imageKey: 'ImageKey', categoryId: 'CategoryId', unit: 'Unit', unitCost: 'UnitCost', minimumStock: 'MinimumStock' },
+        table: 'products',
+        select: `SELECT p.id, p.sku, p.name, p.imagekey, p.categoryid, c.name AS categoryname, p.unit, p.unitcost, p.minimumstock, p.isactive,
+      COALESCE(SUM(i.quantity), 0) AS quantity
+      FROM dbo.products p LEFT JOIN dbo.categories c ON c.id = p.categoryid
+      LEFT JOIN dbo.inventory i ON i.productid = p.id AND ($1::uuid IS NULL OR i.warehouseid = $1::uuid)
+      GROUP BY p.id, p.sku, p.name, p.imagekey, p.categoryid, c.name, p.unit, p.unitcost, p.minimumstock, p.isactive`,
+        fields: { sku: 'sku', name: 'name', imageKey: 'imagekey', categoryId: 'categoryid', unit: 'unit', unitCost: 'unitcost', minimumStock: 'minimumstock' },
         schema: z.object({
             sku: z.string().trim().min(1).max(50), name: z.string().trim().min(1).max(200),
             imageKey: z.string().max(50).refine(isProductImageKey).nullable().optional(),
-            categoryId: sqlUniqueIdentifierSchema.nullable().optional(), unit: z.string().trim().min(1).max(30),
+            categoryId: uuidSchema.nullable().optional(), unit: z.string().trim().min(1).max(30),
             unitCost: z.number().nonnegative().max(1000000000), minimumStock: z.number().nonnegative().max(1000000000),
         }),
-        types: { sku: sql.NVarChar(50), name: sql.NVarChar(200), imageKey: sql.NVarChar(50), categoryId: sql.UniqueIdentifier, unit: sql.NVarChar(30), unitCost: sql.Decimal(18, 2), minimumStock: sql.Decimal(18, 3) },
     },
 };
 const catalogPatchSchemas = {
     categories: z.object({
         code: z.string().trim().min(1).max(30), name: z.string().trim().min(1).max(120),
-        parentId: sqlUniqueIdentifierSchema.nullable().optional(),
+        parentId: uuidSchema.nullable().optional(),
     }),
     warehouses: z.object({
         code: z.string().trim().min(1).max(30), name: z.string().trim().min(1).max(150),
@@ -83,7 +82,7 @@ const catalogPatchSchemas = {
     products: z.object({
         sku: z.string().trim().min(1).max(50), name: z.string().trim().min(1).max(200),
         imageKey: z.string().max(50).refine(isProductImageKey).nullable().optional(),
-        categoryId: sqlUniqueIdentifierSchema.nullable().optional(), unit: z.string().trim().min(1).max(30),
+        categoryId: uuidSchema.nullable().optional(), unit: z.string().trim().min(1).max(30),
         unitCost: z.number().nonnegative().max(1000000000),
         minimumStock: z.number().nonnegative().max(1000000000),
     }),
@@ -94,13 +93,8 @@ function isCatalogName(value) {
 function routeParam(value) {
     return typeof value === 'string' ? value : value?.[0] ?? '';
 }
-function logFailure(res, error, next) {
-    const databaseError = error;
-    if (databaseError.number === 2601 || databaseError.number === 2627) {
-        res.status(409).json({ error: 'Mã hoặc thông tin đã tồn tại.' });
-        return;
-    }
-    next(error);
+function isUniqueViolation(error) {
+    return typeof error === 'object' && error !== null && 'code' in error && error.code === '23505';
 }
 export const wmsRouter = express.Router();
 const requireReportAccess = (req, res, next) => {
@@ -145,11 +139,8 @@ wmsRouter.delete('/catalog/products/images/:imageKey', authorize('Admin', 'Wareh
         return;
     }
     try {
-        const pool = await getPool();
-        const usage = await pool.request()
-            .input('imageKey', sql.NVarChar(50), imageKey.data)
-            .query('SELECT COUNT_BIG(*) AS ImageUsage FROM dbo.Products WHERE ImageKey = @imageKey');
-        if (Number(usage.recordset[0]?.ImageUsage ?? 0) > 0) {
+        const usage = await query(getPool(), 'SELECT COUNT(*)::int AS imageusage FROM dbo.products WHERE imagekey = $1', [imageKey.data]);
+        if (Number(usage.rows[0]?.ImageUsage ?? 0) > 0) {
             res.status(409).json({ error: 'Ảnh đang được sản phẩm sử dụng.' });
             return;
         }
@@ -175,11 +166,11 @@ wmsRouter.get('/catalog/:resource', async (req, res, next) => {
         return;
     }
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('warehouseId', sql.UniqueIdentifier, req.user?.warehouseId)
-            .query(`${catalogDefinitions[resource].select}${resource === 'warehouses' && req.user?.warehouseId ? ' WHERE Id = @warehouseId' : ''} ORDER BY 2`);
-        const data = result.recordset;
+        const definition = catalogDefinitions[resource];
+        const warehouseId = req.user?.warehouseId;
+        const warehouseScoped = resource === 'warehouses' && Boolean(warehouseId);
+        const result = await query(getPool(), `${definition.select}${warehouseScoped ? ' WHERE id = $1' : ''} ORDER BY 2`, resource === 'products' ? [warehouseId ?? null] : warehouseScoped ? [warehouseId] : []);
+        const data = result.rows;
         res.json({
             data: resource === 'products' && !canSeeFinancialData(req.user.role)
                 ? data.map(({ UnitCost: _unitCost, ...row }) => row)
@@ -208,31 +199,30 @@ wmsRouter.post('/catalog/:resource', authorize('Admin', 'WarehouseManager'), asy
         return;
     }
     try {
-        const pool = await getPool();
         const id = randomUUID();
         const entries = Object.entries(definition.fields);
-        const request = pool.request().input('id', sql.UniqueIdentifier, id).input('userId', sql.UniqueIdentifier, req.user.id);
-        for (const [key, column] of entries) {
-            const value = parsed.data[key];
-            const type = definition.types[key];
-            request.input(key, type, value ?? null);
-        }
         const columns = entries.map(([, column]) => column);
-        const result = await request.query(`
-      INSERT INTO dbo.${definition.table} (Id, ${columns.join(', ')})
-      OUTPUT inserted.Id
-      VALUES (@id, ${entries.map(([key]) => `@${key}`).join(', ')});
-      INSERT INTO dbo.ActivityLogs (UserId, Action, EntityType, EntityId)
-      VALUES (@userId, 'Created', '${resource}', @id);`);
-        res.status(201).json({ id: result.recordset[0]?.Id ?? id });
+        const input = parsed.data;
+        const values = [id, ...entries.map(([key]) => input[key] ?? null), req.user.id];
+        const placeholders = entries.map((_, index) => `$${index + 2}`).join(', ');
+        const created = await withTransaction(async (client) => {
+            const result = await query(client, `INSERT INTO dbo.${definition.table} (id, ${columns.join(', ')}) VALUES ($1, ${placeholders}) RETURNING id`, values.slice(0, -1));
+            await query(client, `INSERT INTO dbo.activitylogs (userid, action, entitytype, entityid) VALUES ($1, 'Created', $2, $3)`, [req.user.id, resource, id]);
+            return result.rows[0]?.Id ?? id;
+        });
+        res.status(201).json({ id: created });
     }
     catch (error) {
-        logFailure(res, error, next);
+        if (isUniqueViolation(error)) {
+            res.status(409).json({ error: 'Mã hoặc thông tin đã tồn tại.' });
+            return;
+        }
+        next(error);
     }
 });
 wmsRouter.patch('/catalog/:resource/:id', authorize('Admin', 'WarehouseManager'), async (req, res, next) => {
     const resource = routeParam(req.params.resource);
-    const id = sqlUniqueIdentifierSchema.safeParse(routeParam(req.params.id));
+    const id = uuidSchema.safeParse(routeParam(req.params.id));
     if (!isCatalogName(resource) || !id.success) {
         res.status(400).json({ error: 'Danh mục hoặc mã bản ghi không hợp lệ.' });
         return;
@@ -255,56 +245,60 @@ wmsRouter.patch('/catalog/:resource/:id', authorize('Admin', 'WarehouseManager')
         res.status(403).json({ error: 'Chỉ quản trị viên mới có thể ngừng hoặc kích hoạt kho.' });
         return;
     }
+    const values = [id.data];
+    const updates = [];
+    const patch = fields.data;
+    for (const [field, column] of Object.entries(definition.fields)) {
+        if (Object.hasOwn(fields.data, field)) {
+            values.push(patch[field] ?? null);
+            updates.push(`${column} = $${values.length}`);
+        }
+    }
+    if (fields.data.isActive !== undefined) {
+        values.push(fields.data.isActive);
+        updates.push(`isactive = $${values.length}`);
+    }
+    if (updates.length === 0) {
+        res.status(400).json({ error: 'Không có trường nào để cập nhật.' });
+        return;
+    }
     try {
-        const pool = await getPool();
-        const request = pool.request()
-            .input('id', sql.UniqueIdentifier, id.data)
-            .input('userId', sql.UniqueIdentifier, req.user.id);
-        const updates = [];
-        for (const [field, column] of Object.entries(definition.fields)) {
-            if (Object.hasOwn(fields.data, field)) {
-                const type = definition.types[field];
-                request.input(field, type, fields.data[field] ?? null);
-                updates.push(`${column} = @${field}`);
-            }
-        }
-        if (fields.data.isActive !== undefined) {
-            request.input('isActive', sql.Bit, fields.data.isActive);
-            updates.push('IsActive = @isActive');
-        }
-        if (updates.length === 0) {
-            res.status(400).json({ error: 'Không có trường nào để cập nhật.' });
+        const updated = await withTransaction(async (client) => {
+            const result = await query(client, `UPDATE dbo.${definition.table} SET ${updates.join(', ')} WHERE id = $1 RETURNING id`, values);
+            if (result.rowCount === 0)
+                return false;
+            await query(client, `INSERT INTO dbo.activitylogs (userid, action, entitytype, entityid) VALUES ($1, 'Updated', $2, $3)`, [req.user.id, resource, id.data]);
+            return true;
+        });
+        if (!updated) {
+            res.status(404).json({ error: 'Không tìm thấy mục cần cập nhật.' });
             return;
         }
-        const result = await request.query(`
-      UPDATE dbo.${definition.table} SET ${updates.join(', ')} WHERE Id = @id;
-      IF @@ROWCOUNT = 0 THROW 51010, 'Record not found.', 1;
-      INSERT INTO dbo.ActivityLogs (UserId, Action, EntityType, EntityId)
-      VALUES (@userId, 'Updated', '${resource}', @id);`);
-        res.json({ updated: true, rowsAffected: result.rowsAffected[0] });
+        res.json({ updated: true });
     }
     catch (error) {
-        logFailure(res, error, next);
+        if (isUniqueViolation(error)) {
+            res.status(409).json({ error: 'Mã hoặc thông tin đã tồn tại.' });
+            return;
+        }
+        next(error);
     }
 });
 wmsRouter.get('/inventory', async (req, res, next) => {
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('warehouseId', sql.UniqueIdentifier, req.user?.warehouseId)
-            .query(`
-        SELECT i.WarehouseId, w.Name AS WarehouseName, i.ProductId, p.Sku, p.Name AS ProductName,
-          c.Name AS CategoryName, p.Unit, i.Quantity, p.MinimumStock, p.UnitCost,
-          i.Quantity * p.UnitCost AS StockValue, i.UpdatedAt,
-          CASE WHEN i.Quantity = 0 THEN 'OutOfStock'
-            WHEN i.Quantity < p.MinimumStock THEN 'LowStock' ELSE 'Available' END AS StockStatus
-        FROM dbo.Inventory i
-        JOIN dbo.Warehouses w ON w.Id = i.WarehouseId
-        JOIN dbo.Products p ON p.Id = i.ProductId
-        LEFT JOIN dbo.Categories c ON c.Id = p.CategoryId
-        WHERE @warehouseId IS NULL OR i.WarehouseId = @warehouseId
-        ORDER BY p.Name`);
-        const data = result.recordset;
+        const result = await query(getPool(), `
+      SELECT i.warehouseid, w.name AS warehousename, i.productid, p.sku, p.name AS productname,
+        c.name AS categoryname, p.unit, i.quantity, p.minimumstock, p.unitcost,
+        i.quantity * p.unitcost AS stockvalue, i.updatedat,
+        CASE WHEN i.quantity = 0 THEN 'OutOfStock'
+          WHEN i.quantity < p.minimumstock THEN 'LowStock' ELSE 'Available' END AS stockstatus
+      FROM dbo.inventory i
+      JOIN dbo.warehouses w ON w.id = i.warehouseid
+      JOIN dbo.products p ON p.id = i.productid
+      LEFT JOIN dbo.categories c ON c.id = p.categoryid
+      WHERE $1::uuid IS NULL OR i.warehouseid = $1::uuid
+      ORDER BY p.name`, [req.user?.warehouseId ?? null]);
+        const data = result.rows;
         res.json({
             data: canSeeFinancialData(req.user.role)
                 ? data
@@ -320,43 +314,42 @@ wmsRouter.get('/documents/:id', async (req, res, next) => {
         res.status(403).json({ error: 'Tài khoản không có quyền xem chứng từ.' });
         return;
     }
-    const id = sqlUniqueIdentifierSchema.safeParse(req.params.id);
+    const id = uuidSchema.safeParse(routeParam(req.params.id));
     if (!id.success) {
         res.status(400).json({ error: 'Mã chứng từ không hợp lệ.' });
         return;
     }
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('id', sql.UniqueIdentifier, id.data)
-            .input('warehouseId', sql.UniqueIdentifier, req.user?.warehouseId)
-            .input('isStaff', sql.Bit, req.user.role === 'WarehouseStaff')
-            .query(`
-        SELECT d.Id, d.DocumentNumber, d.Type, d.Status, d.Reason, d.Notes, d.CreatedAt,
-          sw.Name AS SourceWarehouse, dw.Name AS DestinationWarehouse, u.DisplayName AS CreatedBy,
-          d.ReviewReason, reviewer.DisplayName AS ReviewedBy,
-          (SELECT l.ProductId, p.Sku, p.Name, l.Quantity, l.UnitCost, p.Unit
-           FROM dbo.DocumentLines l JOIN dbo.Products p ON p.Id = l.ProductId
-           WHERE l.DocumentId = d.Id FOR JSON PATH) AS Lines
-        FROM dbo.Documents d
-        LEFT JOIN dbo.Warehouses sw ON sw.Id = d.SourceWarehouseId
-        LEFT JOIN dbo.Warehouses dw ON dw.Id = d.DestinationWarehouseId
-        JOIN dbo.Users u ON u.Id = d.CreatedBy
-        LEFT JOIN dbo.Users reviewer ON reviewer.Id = d.ReviewedBy
-        WHERE d.Id = @id
-          AND (@warehouseId IS NULL OR d.SourceWarehouseId = @warehouseId OR d.DestinationWarehouseId = @warehouseId)
-          AND (@isStaff = 0 OR d.Type IN ('Inbound', 'Outbound'))`);
-        const row = result.recordset[0];
+        const result = await query(getPool(), `
+      SELECT d.id, d.documentnumber, d.type, d.status, d.reason, d.notes, d.createdat,
+        sw.name AS sourcewarehouse, dw.name AS destinationwarehouse, u.displayname AS createdby,
+        d.reviewreason, reviewer.displayname AS reviewedby,
+        COALESCE((
+          SELECT json_agg(json_build_object(
+            'ProductId', l.productid, 'Sku', p.sku, 'Name', p.name,
+            'Quantity', l.quantity, 'UnitCost', l.unitcost, 'Unit', p.unit
+          ))
+          FROM dbo.documentlines l JOIN dbo.products p ON p.id = l.productid
+          WHERE l.documentid = d.id
+        ), '[]'::json) AS lines
+      FROM dbo.documents d
+      LEFT JOIN dbo.warehouses sw ON sw.id = d.sourcewarehouseid
+      LEFT JOIN dbo.warehouses dw ON dw.id = d.destinationwarehouseid
+      JOIN dbo.users u ON u.id = d.createdby
+      LEFT JOIN dbo.users reviewer ON reviewer.id = d.reviewedby
+      WHERE d.id = $1
+        AND ($2::uuid IS NULL OR d.sourcewarehouseid = $2::uuid OR d.destinationwarehouseid = $2::uuid)
+        AND (NOT $3::boolean OR d.type IN ('Inbound', 'Outbound'))`, [id.data, req.user?.warehouseId ?? null, req.user.role === 'WarehouseStaff']);
+        const row = result.rows[0];
         if (!row) {
             res.status(404).json({ error: 'Không tìm thấy chứng từ.' });
             return;
         }
-        const lines = JSON.parse(row.Lines || '[]');
         res.json({
             ...row,
             Lines: req.user.role === 'WarehouseStaff'
-                ? lines.map(({ UnitCost: _unitCost, ...line }) => line)
-                : lines,
+                ? row.Lines.map(({ UnitCost: _unitCost, ...line }) => line)
+                : row.Lines,
         });
     }
     catch (error) {
@@ -365,22 +358,19 @@ wmsRouter.get('/documents/:id', async (req, res, next) => {
 });
 wmsRouter.get('/reports/stock', requireReportAccess, async (req, res, next) => {
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('warehouseId', sql.UniqueIdentifier, req.user?.warehouseId)
-            .query(`
-        SELECT w.Code AS WarehouseCode, w.Name AS Warehouse, p.Sku, p.Name AS Product,
-          c.Name AS Category, p.Unit, i.Quantity, p.MinimumStock, p.UnitCost,
-          i.Quantity * p.UnitCost AS StockValue,
-          CASE WHEN i.Quantity = 0 THEN N'Hết hàng'
-            WHEN i.Quantity < p.MinimumStock THEN N'Sắp hết' ELSE N'Còn hàng' END AS Status
-        FROM dbo.Inventory i
-        JOIN dbo.Warehouses w ON w.Id = i.WarehouseId
-        JOIN dbo.Products p ON p.Id = i.ProductId
-        LEFT JOIN dbo.Categories c ON c.Id = p.CategoryId
-        WHERE @warehouseId IS NULL OR i.WarehouseId = @warehouseId
-        ORDER BY w.Name, p.Name`);
-        res.json({ data: result.recordset });
+        const result = await query(getPool(), `
+      SELECT w.code AS warehousecode, w.name AS warehouse, p.sku, p.name AS product,
+        c.name AS category, p.unit, i.quantity, p.minimumstock, p.unitcost,
+        i.quantity * p.unitcost AS stockvalue,
+        CASE WHEN i.quantity = 0 THEN 'Hết hàng'
+          WHEN i.quantity < p.minimumstock THEN 'Sắp hết' ELSE 'Còn hàng' END AS status
+      FROM dbo.inventory i
+      JOIN dbo.warehouses w ON w.id = i.warehouseid
+      JOIN dbo.products p ON p.id = i.productid
+      LEFT JOIN dbo.categories c ON c.id = p.categoryid
+      WHERE $1::uuid IS NULL OR i.warehouseid = $1::uuid
+      ORDER BY w.name, p.name`, [req.user?.warehouseId ?? null]);
+        res.json({ data: result.rows });
     }
     catch (error) {
         next(error);
@@ -393,22 +383,19 @@ wmsRouter.get('/reports/movements', requireReportAccess, async (req, res, next) 
         return;
     }
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('warehouseId', sql.UniqueIdentifier, req.user?.warehouseId)
-            .input('days', sql.Int, days.data)
-            .query(`
-        SELECT d.DocumentNumber, d.Type, d.Status, d.Reason, d.CreatedAt, u.DisplayName AS PerformedBy,
-          w.Name AS Warehouse, p.Sku, p.Name AS Product, sm.QuantityDelta, p.Unit
-        FROM dbo.StockMovements sm
-        JOIN dbo.Documents d ON d.Id = sm.DocumentId
-        JOIN dbo.Warehouses w ON w.Id = sm.WarehouseId
-        JOIN dbo.Products p ON p.Id = sm.ProductId
-        JOIN dbo.Users u ON u.Id = sm.CreatedBy
-        WHERE sm.CreatedAt >= DATEADD(day, -@days, SYSUTCDATETIME())
-          AND (@warehouseId IS NULL OR sm.WarehouseId = @warehouseId)
-        ORDER BY sm.CreatedAt DESC`);
-        res.json({ data: result.recordset });
+        const result = await query(getPool(), `
+      SELECT d.documentnumber, d.type, d.status, d.reason, d.createdat,
+        u.displayname AS performedby, w.name AS warehouse, p.sku, p.name AS product,
+        sm.quantitydelta, p.unit
+      FROM dbo.stockmovements sm
+      JOIN dbo.documents d ON d.id = sm.documentid
+      JOIN dbo.warehouses w ON w.id = sm.warehouseid
+      JOIN dbo.products p ON p.id = sm.productid
+      JOIN dbo.users u ON u.id = sm.createdby
+      WHERE sm.createdat >= CURRENT_TIMESTAMP - ($1::int * INTERVAL '1 day')
+        AND ($2::uuid IS NULL OR sm.warehouseid = $2::uuid)
+      ORDER BY sm.createdat DESC`, [days.data, req.user?.warehouseId ?? null]);
+        res.json({ data: result.rows });
     }
     catch (error) {
         next(error);
@@ -416,16 +403,13 @@ wmsRouter.get('/reports/movements', requireReportAccess, async (req, res, next) 
 });
 wmsRouter.get('/activity', authorize('Admin', 'WarehouseManager'), async (req, res, next) => {
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('warehouseId', sql.UniqueIdentifier, req.user?.warehouseId)
-            .input('isAdmin', sql.Bit, req.user?.role === 'Admin')
-            .query(`
-      SELECT TOP (500) a.Id, a.Action, a.EntityType, a.EntityId, a.Details, a.CreatedAt, u.DisplayName, u.Email
-      FROM dbo.ActivityLogs a JOIN dbo.Users u ON u.Id = a.UserId
-      WHERE @isAdmin = 1 OR u.WarehouseId = @warehouseId
-      ORDER BY a.CreatedAt DESC`);
-        res.json({ data: result.recordset });
+        const result = await query(getPool(), `
+      SELECT a.id, a.action, a.entitytype, a.entityid, a.details, a.createdat,
+        u.displayname, u.email
+      FROM dbo.activitylogs a JOIN dbo.users u ON u.id = a.userid
+      WHERE $1::boolean OR u.warehouseid = $2::uuid
+      ORDER BY a.createdat DESC LIMIT 500`, [req.user?.role === 'Admin', req.user?.warehouseId ?? null]);
+        res.json({ data: result.rows });
     }
     catch (error) {
         next(error);

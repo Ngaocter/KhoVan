@@ -1,15 +1,15 @@
 import { z } from 'zod';
-import { sqlUniqueIdentifierSchema } from './ids.js';
+import { uuidSchema } from './ids.js';
 export const documentSchema = z.object({
     type: z.enum(['Inbound', 'Outbound', 'Transfer', 'Stocktake']),
-    sourceWarehouseId: sqlUniqueIdentifierSchema.nullable().optional(),
-    destinationWarehouseId: sqlUniqueIdentifierSchema.nullable().optional(),
-    supplierId: sqlUniqueIdentifierSchema.nullable().optional(),
-    customerId: sqlUniqueIdentifierSchema.nullable().optional(),
+    sourceWarehouseId: uuidSchema.nullable().optional(),
+    destinationWarehouseId: uuidSchema.nullable().optional(),
+    supplierId: uuidSchema.nullable().optional(),
+    customerId: uuidSchema.nullable().optional(),
     reason: z.string().trim().min(1).max(500),
     notes: z.string().max(1000).nullable().optional(),
     lines: z.array(z.object({
-        productId: sqlUniqueIdentifierSchema,
+        productId: uuidSchema,
         quantity: z.number().nonnegative().max(1000000),
         unitCost: z.number().nonnegative().max(1000000000).optional(),
     })).min(1).max(500),

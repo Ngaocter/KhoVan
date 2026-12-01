@@ -18,7 +18,7 @@ test('accepts a valid inbound document', () => {
   assert.equal(result.success, true)
 })
 
-test('accepts SQL Server sequential identifiers in documents', () => {
+test('accepts UUID identifiers in documents', () => {
   const result = documentSchema.safeParse({
     type: 'Inbound',
     destinationWarehouseId: sqlSequentialWarehouseId,

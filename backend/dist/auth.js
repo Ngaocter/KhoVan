@@ -1,5 +1,5 @@
 import jwt from 'jsonwebtoken';
-import { getPool, sql } from './db.js';
+import { getPool, query } from './db.js';
 export const roles = ['Admin', 'WarehouseManager', 'WarehouseStaff', 'Accountant', 'Viewer'];
 export function isCurrentTokenVersion(tokenVersion, currentVersion) {
     const version = tokenVersion === undefined ? 0 : tokenVersion;
@@ -30,10 +30,8 @@ export async function authenticate(req, res, next) {
             res.status(401).json({ error: 'Invalid authentication token' });
             return;
         }
-        const result = await (await getPool()).request()
-            .input('id', sql.UniqueIdentifier, payload.sub)
-            .query('SELECT Role, WarehouseId, IsActive, TokenVersion FROM dbo.Users WHERE Id = @id');
-        const user = result.recordset[0];
+        const result = await query(getPool(), 'SELECT role, warehouseid, isactive, tokenversion FROM dbo.users WHERE id = $1', [payload.sub]);
+        const user = result.rows[0];
         if (!user || !user.IsActive || !roles.includes(user.Role) ||
             !isCurrentTokenVersion(payload.tokenVersion, Number(user.TokenVersion))) {
             res.status(401).json({ error: 'Invalid or revoked authentication token' });

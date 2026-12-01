@@ -8,9 +8,9 @@ import { rateLimit } from 'express-rate-limit';
 import nodemailer from 'nodemailer';
 import { z } from 'zod';
 import { authenticate, authorize, roles, signToken } from './auth.js';
-import { getPool, sql } from './db.js';
+import { getPool, query, withTransaction } from './db.js';
 import { documentSchema } from './documents.js';
-import { sqlUniqueIdentifierSchema } from './ids.js';
+import { uuidSchema } from './ids.js';
 import { createPasswordResetToken, hashPasswordResetToken, passwordResetConfirmationSchema, passwordResetRequestSchema, } from './password-reset.js';
 import { changePasswordSchema, createUserSchema } from './users.js';
 import { isUploadedProductImageKey, productImageDirectory } from './product-images.js';
@@ -94,25 +94,21 @@ app.get('/api/uploads/products/:imageKey', async (req, res, next) => {
 app.use('/api/wms', wmsRouter);
 app.get('/api/health', async (_req, res, next) => {
     try {
-        const pool = await getPool();
-        await pool.request().query('SELECT 1 AS ok');
+        await query(getPool(), 'SELECT 1 AS ok');
         res.json({ status: 'ok', database: 'connected' });
     }
     catch (error) {
-        console.error('Health check could not reach SQL Server', error);
+        console.error('Health check could not reach PostgreSQL', error);
         res.status(503).json({ status: 'unavailable', database: 'unavailable' });
     }
 });
 app.get('/api/auth/me', authenticate, async (req, res, next) => {
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('id', sql.UniqueIdentifier, req.user.id)
-            .query(`
-        SELECT Id, Email, DisplayName
-        FROM dbo.Users
-        WHERE Id = @id AND IsActive = 1`);
-        const user = result.recordset[0];
+        const result = await query(getPool(), `
+      SELECT id, email, displayname
+      FROM dbo.users
+      WHERE id = $1 AND isactive = true`, [req.user.id]);
+        const user = result.rows[0];
         if (!user) {
             res.status(401).json({ error: 'Session is no longer valid' });
             return;
@@ -141,20 +137,20 @@ app.post('/api/auth/login', async (req, res, next) => {
         return;
     }
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('email', sql.NVarChar(254), parsed.data.email.toLowerCase())
-            .query('SELECT TOP (1) Id, PasswordHash, Role, WarehouseId, IsActive, TokenVersion FROM dbo.Users WHERE Email = @email');
-        const user = result.recordset[0];
+        const result = await query(getPool(), `
+      SELECT id, passwordhash, role, warehouseid, isactive, tokenversion
+      FROM dbo.users WHERE email = $1 LIMIT 1`, [parsed.data.email.toLowerCase()]);
+        const user = result.rows[0];
         if (!user || !user.IsActive || !roles.includes(user.Role) || !(await bcrypt.compare(parsed.data.password, user.PasswordHash))) {
             res.status(401).json({ error: 'Email or password is incorrect' });
             return;
         }
-        await pool.request().input('id', sql.UniqueIdentifier, user.Id)
-            .query(`
-        UPDATE dbo.Users SET LastLoginAt = SYSUTCDATETIME() WHERE Id = @id;
-        INSERT INTO dbo.ActivityLogs (UserId, Action, EntityType, EntityId)
-        VALUES (@id, 'Login', 'User', @id);`);
+        await withTransaction(async (client) => {
+            await query(client, 'UPDATE dbo.users SET lastloginat = CURRENT_TIMESTAMP WHERE id = $1', [user.Id]);
+            await query(client, `
+        INSERT INTO dbo.activitylogs (userid, action, entitytype, entityid)
+        VALUES ($1, 'Login', 'User', $1)`, [user.Id]);
+        });
         const token = signToken({
             sub: user.Id,
             role: user.Role,
@@ -174,36 +170,29 @@ app.patch('/api/auth/password', authenticate, async (req, res, next) => {
         return;
     }
     try {
-        const pool = await getPool();
-        const userResult = await pool.request()
-            .input('id', sql.UniqueIdentifier, req.user.id)
-            .query('SELECT PasswordHash FROM dbo.Users WHERE Id = @id AND IsActive = 1');
-        const user = userResult.recordset[0];
+        const userResult = await query(getPool(), 'SELECT passwordhash FROM dbo.users WHERE id = $1 AND isactive = true', [req.user.id]);
+        const user = userResult.rows[0];
         if (!user || !(await bcrypt.compare(parsed.data.currentPassword, user.PasswordHash))) {
             res.status(400).json({ error: 'Mật khẩu hiện tại không chính xác.' });
             return;
         }
         const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
-        const changeResult = await pool.request()
-            .input('id', sql.UniqueIdentifier, req.user.id)
-            .input('passwordHash', sql.NVarChar(100), passwordHash)
-            .input('userId', sql.UniqueIdentifier, req.user.id)
-            .query(`
-        SET XACT_ABORT ON;
-        BEGIN TRANSACTION;
-        UPDATE dbo.Users
-        SET PasswordHash = @passwordHash, TokenVersion = TokenVersion + 1
-        OUTPUT inserted.TokenVersion
-        WHERE Id = @id AND IsActive = 1;
-        IF @@ROWCOUNT = 0 THROW 51011, 'Active account not found.', 1;
-        INSERT INTO dbo.ActivityLogs (UserId, Action, EntityType, EntityId)
-        VALUES (@userId, 'PasswordChanged', 'User', @id);
-        COMMIT TRANSACTION;`);
+        const changedUser = await withTransaction(async (client) => {
+            const result = await query(client, `
+        UPDATE dbo.users SET passwordhash = $1, tokenversion = tokenversion + 1
+        WHERE id = $2 AND isactive = true RETURNING tokenversion`, [passwordHash, req.user.id]);
+            if (!result.rows[0])
+                throw new Error('Active account not found during password change');
+            await query(client, `
+        INSERT INTO dbo.activitylogs (userid, action, entitytype, entityid)
+        VALUES ($1, 'PasswordChanged', 'User', $1)`, [req.user.id]);
+            return result.rows[0];
+        });
         const token = signToken({
             sub: req.user.id,
             role: req.user.role,
             warehouseId: req.user.warehouseId,
-            tokenVersion: Number(changeResult.recordset[0]?.TokenVersion),
+            tokenVersion: Number(changedUser.TokenVersion),
         });
         res.json({ changed: true, token });
     }
@@ -227,40 +216,28 @@ app.post('/api/auth/password-reset', passwordResetRequestLimiter, async (req, re
         return;
     }
     try {
-        const pool = await getPool();
-        const transaction = new sql.Transaction(pool);
-        await transaction.begin();
-        let transactionFinished = false;
-        try {
-            const userResult = await new sql.Request(transaction)
-                .input('email', sql.NVarChar(254), parsed.data.email)
-                .query('SELECT Id, Email FROM dbo.Users WHERE Email = @email AND IsActive = 1');
-            const user = userResult.recordset[0];
-            if (!user) {
-                await transaction.rollback();
-                transactionFinished = true;
-                res.status(202).json({ message: 'Nếu tài khoản đang hoạt động tồn tại, hướng dẫn sẽ được gửi qua email.' });
-                return;
-            }
+        const user = await withTransaction(async (client) => {
+            const userResult = await query(client, 'SELECT id, email FROM dbo.users WHERE email = $1 AND isactive = true', [parsed.data.email]);
+            const candidate = userResult.rows[0];
+            if (!candidate)
+                return undefined;
             const reset = createPasswordResetToken();
             const tokenId = randomUUID();
-            await new sql.Request(transaction)
-                .input('userId', sql.UniqueIdentifier, user.Id)
-                .input('tokenId', sql.UniqueIdentifier, tokenId)
-                .input('tokenHash', sql.VarBinary(32), reset.tokenHash)
-                .query(`
-          UPDATE dbo.PasswordResetTokens SET UsedAt = SYSUTCDATETIME()
-          WHERE UserId = @userId AND UsedAt IS NULL;
-          INSERT INTO dbo.PasswordResetTokens (Id, UserId, TokenHash, ExpiresAt)
-          VALUES (@tokenId, @userId, @tokenHash, DATEADD(minute, 30, SYSUTCDATETIME()));`);
-            await transaction.commit();
-            transactionFinished = true;
+            await query(client, `
+        UPDATE dbo.passwordresettokens SET usedat = CURRENT_TIMESTAMP
+        WHERE userid = $1 AND usedat IS NULL`, [candidate.Id]);
+            await query(client, `
+        INSERT INTO dbo.passwordresettokens (id, userid, tokenhash, expiresat)
+        VALUES ($1, $2, $3, CURRENT_TIMESTAMP + INTERVAL '30 minutes')`, [tokenId, candidate.Id, reset.tokenHash]);
+            return { user: candidate, token: reset.token };
+        });
+        if (user) {
             const resetUrl = new URL('/', mail.appUrl);
-            resetUrl.searchParams.set('resetToken', reset.token);
+            resetUrl.searchParams.set('resetToken', user.token);
             try {
                 await mail.transporter.sendMail({
                     from: mail.from,
-                    to: user.Email,
+                    to: user.user.Email,
                     subject: 'Khôi phục mật khẩu KhoVận',
                     text: `Mở liên kết sau để đặt lại mật khẩu (liên kết hết hạn sau 30 phút):\n\n${resetUrl.toString()}\n\nNếu bạn không yêu cầu, hãy bỏ qua email này.`,
                 });
@@ -272,19 +249,8 @@ app.post('/api/auth/password-reset', passwordResetRequestLimiter, async (req, re
                         : 'unknown',
                 });
             }
-            res.status(202).json({ message: 'Nếu tài khoản đang hoạt động tồn tại, hướng dẫn sẽ được gửi qua email.' });
         }
-        catch (error) {
-            if (!transactionFinished) {
-                try {
-                    await transaction.rollback();
-                }
-                catch (rollbackError) {
-                    console.error('Failed to roll back password reset request', rollbackError);
-                }
-            }
-            throw error;
-        }
+        res.status(202).json({ message: 'Nếu tài khoản đang hoạt động tồn tại, hướng dẫn sẽ được gửi qua email.' });
     }
     catch (error) {
         next(error);
@@ -298,74 +264,42 @@ app.post('/api/auth/password-reset/confirm', passwordResetConfirmLimiter, async 
     }
     try {
         const passwordHash = await bcrypt.hash(parsed.data.newPassword, 12);
-        const pool = await getPool();
-        const transaction = new sql.Transaction(pool);
-        await transaction.begin();
-        let transactionFinished = false;
-        try {
+        const reset = await withTransaction(async (client) => {
             const tokenHash = hashPasswordResetToken(parsed.data.token);
-            const candidateResult = await new sql.Request(transaction)
-                .input('tokenHash', sql.VarBinary(32), tokenHash)
-                .query('SELECT UserId FROM dbo.PasswordResetTokens WHERE TokenHash = @tokenHash');
-            const candidate = candidateResult.recordset[0];
-            if (!candidate) {
-                await transaction.rollback();
-                transactionFinished = true;
-                res.status(400).json({ error: 'Liên kết khôi phục không hợp lệ hoặc đã hết hạn.' });
-                return;
-            }
-            const accountResult = await new sql.Request(transaction)
-                .input('userId', sql.UniqueIdentifier, candidate.UserId)
-                .query('SELECT Id FROM dbo.Users WITH (UPDLOCK, HOLDLOCK) WHERE Id = @userId AND IsActive = 1');
-            if (accountResult.recordset.length === 0) {
-                await transaction.rollback();
-                transactionFinished = true;
-                res.status(400).json({ error: 'Liên kết khôi phục không hợp lệ hoặc đã hết hạn.' });
-                return;
-            }
-            const resetResult = await new sql.Request(transaction)
-                .input('tokenHash', sql.VarBinary(32), tokenHash)
-                .input('userId', sql.UniqueIdentifier, candidate.UserId)
-                .query(`
-          SELECT Id
-          FROM dbo.PasswordResetTokens WITH (UPDLOCK, ROWLOCK)
-          WHERE TokenHash = @tokenHash AND UserId = @userId
-            AND UsedAt IS NULL AND ExpiresAt > SYSUTCDATETIME()`);
-            const reset = resetResult.recordset[0];
-            if (!reset) {
-                await transaction.rollback();
-                transactionFinished = true;
-                res.status(400).json({ error: 'Liên kết khôi phục không hợp lệ hoặc đã hết hạn.' });
-                return;
-            }
-            await new sql.Request(transaction)
-                .input('userId', sql.UniqueIdentifier, candidate.UserId)
-                .input('passwordHash', sql.NVarChar(100), passwordHash)
-                .input('actorId', sql.UniqueIdentifier, candidate.UserId)
-                .query(`
-          UPDATE dbo.Users
-          SET PasswordHash = @passwordHash, TokenVersion = TokenVersion + 1
-          WHERE Id = @userId AND IsActive = 1;
-          IF @@ROWCOUNT = 0 THROW 51012, 'Active account not found.', 1;
-          UPDATE dbo.PasswordResetTokens SET UsedAt = SYSUTCDATETIME()
-          WHERE UserId = @userId AND UsedAt IS NULL;
-          INSERT INTO dbo.ActivityLogs (UserId, Action, EntityType, EntityId)
-          VALUES (@actorId, 'PasswordReset', 'User', @userId);`);
-            await transaction.commit();
-            transactionFinished = true;
-            res.json({ reset: true });
+            const candidateResult = await query(client, `
+        SELECT userid FROM dbo.passwordresettokens
+        WHERE tokenhash = $1 FOR UPDATE`, [tokenHash]);
+            const candidate = candidateResult.rows[0];
+            if (!candidate)
+                return false;
+            const accountResult = await query(client, `
+        SELECT id FROM dbo.users WHERE id = $1 AND isactive = true FOR UPDATE`, [candidate.UserId]);
+            if (accountResult.rowCount === 0)
+                return false;
+            const resetResult = await query(client, `
+        SELECT id FROM dbo.passwordresettokens
+        WHERE tokenhash = $1 AND userid = $2 AND usedat IS NULL
+          AND expiresat > CURRENT_TIMESTAMP FOR UPDATE`, [tokenHash, candidate.UserId]);
+            if (resetResult.rowCount === 0)
+                return false;
+            const changed = await query(client, `
+        UPDATE dbo.users SET passwordhash = $1, tokenversion = tokenversion + 1
+        WHERE id = $2 AND isactive = true RETURNING id`, [passwordHash, candidate.UserId]);
+            if (changed.rowCount === 0)
+                return false;
+            await query(client, `
+        UPDATE dbo.passwordresettokens SET usedat = CURRENT_TIMESTAMP
+        WHERE userid = $1 AND usedat IS NULL`, [candidate.UserId]);
+            await query(client, `
+        INSERT INTO dbo.activitylogs (userid, action, entitytype, entityid)
+        VALUES ($1, 'PasswordReset', 'User', $1)`, [candidate.UserId]);
+            return true;
+        });
+        if (!reset) {
+            res.status(400).json({ error: 'Liên kết khôi phục không hợp lệ hoặc đã hết hạn.' });
+            return;
         }
-        catch (error) {
-            if (!transactionFinished) {
-                try {
-                    await transaction.rollback();
-                }
-                catch (rollbackError) {
-                    console.error('Failed to roll back password reset confirmation', rollbackError);
-                }
-            }
-            throw error;
-        }
+        res.json({ reset: true });
     }
     catch (error) {
         next(error);
@@ -373,15 +307,11 @@ app.post('/api/auth/password-reset/confirm', passwordResetConfirmLimiter, async 
 });
 app.get('/api/warehouses', authenticate, async (req, res, next) => {
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('warehouseId', sql.UniqueIdentifier, req.user?.warehouseId)
-            .query(`
-        SELECT Id, Code, Name
-        FROM dbo.Warehouses
-        WHERE IsActive = 1 AND (@warehouseId IS NULL OR Id = @warehouseId)
-        ORDER BY Name`);
-        res.json({ data: result.recordset });
+        const result = await query(getPool(), `
+      SELECT id, code, name FROM dbo.warehouses
+      WHERE isactive = true AND ($1::uuid IS NULL OR id = $1::uuid)
+      ORDER BY name`, [req.user?.warehouseId ?? null]);
+        res.json({ data: result.rows });
     }
     catch (error) {
         next(error);
@@ -389,18 +319,14 @@ app.get('/api/warehouses', authenticate, async (req, res, next) => {
 });
 app.get('/api/users', authenticate, authorize('Admin', 'WarehouseManager'), async (req, res, next) => {
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('isAdmin', sql.Bit, req.user.role === 'Admin')
-            .input('warehouseId', sql.UniqueIdentifier, req.user.warehouseId)
-            .query(`
-      SELECT u.Id, u.Email, u.DisplayName, u.Role, u.WarehouseId, w.Name AS WarehouseName,
-        u.IsActive, u.LastLoginAt, u.CreatedAt
-      FROM dbo.Users u
-      LEFT JOIN dbo.Warehouses w ON w.Id = u.WarehouseId
-      WHERE @isAdmin = 1 OR (u.Role = 'WarehouseStaff' AND u.WarehouseId = @warehouseId)
-      ORDER BY u.DisplayName`);
-        res.json({ data: result.recordset });
+        const result = await query(getPool(), `
+      SELECT u.id, u.email, u.displayname, u.role, u.warehouseid, w.name AS warehousename,
+        u.isactive, u.lastloginat, u.createdat
+      FROM dbo.users u
+      LEFT JOIN dbo.warehouses w ON w.id = u.warehouseid
+      WHERE $1::boolean OR (u.role = 'WarehouseStaff' AND u.warehouseid = $2::uuid)
+      ORDER BY u.displayname`, [req.user.role === 'Admin', req.user.warehouseId]);
+        res.json({ data: result.rows });
     }
     catch (error) {
         next(error);
@@ -446,34 +372,24 @@ app.post('/api/users', authenticate, authorize('Admin', 'WarehouseManager'), asy
         return;
     }
     try {
-        const pool = await getPool();
         const id = randomUUID();
         const passwordHash = await bcrypt.hash(parsed.data.password, 12);
         if (parsed.data.warehouseId) {
-            const warehouse = await pool.request()
-                .input('warehouseId', sql.UniqueIdentifier, parsed.data.warehouseId)
-                .query('SELECT Id FROM dbo.Warehouses WHERE Id = @warehouseId AND IsActive = 1');
-            if (warehouse.recordset.length === 0) {
+            const warehouse = await query(getPool(), 'SELECT id FROM dbo.warehouses WHERE id = $1 AND isactive = true', [parsed.data.warehouseId]);
+            if (warehouse.rowCount === 0) {
                 res.status(400).json({ error: 'Selected warehouse does not exist or is inactive' });
                 return;
             }
         }
-        await pool.request()
-            .input('id', sql.UniqueIdentifier, id)
-            .input('email', sql.NVarChar(254), parsed.data.email.toLowerCase())
-            .input('displayName', sql.NVarChar(150), parsed.data.displayName)
-            .input('passwordHash', sql.NVarChar(100), passwordHash)
-            .input('role', sql.VarChar(30), parsed.data.role)
-            .input('warehouseId', sql.UniqueIdentifier, parsed.data.warehouseId ?? null)
-            .input('createdBy', sql.UniqueIdentifier, req.user.id)
-            .query(`
-        SET XACT_ABORT ON;
-        BEGIN TRANSACTION;
-        INSERT INTO dbo.Users (Id, Email, DisplayName, PasswordHash, Role, WarehouseId)
-        VALUES (@id, @email, @displayName, @passwordHash, @role, @warehouseId);
-        INSERT INTO dbo.ActivityLogs (UserId, Action, EntityType, EntityId, Details)
-        VALUES (@createdBy, 'UserCreated', 'User', @id, @email);
-        COMMIT TRANSACTION;`);
+        await withTransaction(async (client) => {
+            await query(client, `
+        INSERT INTO dbo.users (id, email, displayname, passwordhash, role, warehouseid)
+        VALUES ($1, $2, $3, $4, $5, $6)`, [id, parsed.data.email.toLowerCase(), parsed.data.displayName, passwordHash,
+                parsed.data.role, parsed.data.warehouseId ?? null]);
+            await query(client, `
+        INSERT INTO dbo.activitylogs (userid, action, entitytype, entityid, details)
+        VALUES ($1, 'UserCreated', 'User', $2, $3)`, [req.user.id, id, parsed.data.email.toLowerCase()]);
+        });
         res.status(201).json({
             user: {
                 id,
@@ -485,8 +401,7 @@ app.post('/api/users', authenticate, authorize('Admin', 'WarehouseManager'), asy
         });
     }
     catch (error) {
-        const sqlError = error;
-        if (sqlError.number === 2601 || sqlError.number === 2627) {
+        if (typeof error === 'object' && error !== null && 'code' in error && error.code === '23505') {
             res.status(409).json({ error: 'An account with this email already exists' });
             return;
         }
@@ -494,7 +409,7 @@ app.post('/api/users', authenticate, authorize('Admin', 'WarehouseManager'), asy
     }
 });
 app.patch('/api/users/:id', authenticate, authorize('Admin', 'WarehouseManager'), async (req, res, next) => {
-    const id = sqlUniqueIdentifierSchema.safeParse(req.params.id);
+    const id = uuidSchema.safeParse(req.params.id);
     const input = z.object({ isActive: z.boolean() }).strict().safeParse(req.body);
     if (!id.success || !input.success) {
         res.status(400).json({ error: 'Mã tài khoản hoặc trạng thái không hợp lệ.' });
@@ -504,65 +419,47 @@ app.patch('/api/users/:id', authenticate, authorize('Admin', 'WarehouseManager')
         res.status(409).json({ error: 'Không thể ngừng tài khoản đang đăng nhập.' });
         return;
     }
-    let transaction;
-    let transactionFinished = false;
     try {
-        transaction = new sql.Transaction(await getPool());
-        await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
-        const targetResult = await new sql.Request(transaction)
-            .input('id', sql.UniqueIdentifier, id.data)
-            .query('SELECT Id, Role, WarehouseId, IsActive FROM dbo.Users WITH (UPDLOCK, HOLDLOCK) WHERE Id = @id');
-        const target = targetResult.recordset[0];
-        if (!target) {
-            await transaction.rollback();
-            transactionFinished = true;
-            res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
-            return;
-        }
-        if (!canManageAccount(req.user.role, req.user.warehouseId, target.Role, target.WarehouseId)) {
-            await transaction.rollback();
-            transactionFinished = true;
-            res.status(403).json({ error: 'Chỉ được quản lý nhân viên kho trong kho được gán cho tài khoản.' });
-            return;
-        }
-        if (target.IsActive === input.data.isActive) {
-            await transaction.rollback();
-            transactionFinished = true;
-            res.json({ updated: false, isActive: target.IsActive });
-            return;
-        }
-        if (target.Role === 'Admin' && !input.data.isActive) {
-            const admins = await new sql.Request(transaction)
-                .query('SELECT COUNT_BIG(*) AS ActiveAdmins FROM dbo.Users WITH (UPDLOCK, HOLDLOCK) WHERE Role = \'Admin\' AND IsActive = 1');
-            if (Number(admins.recordset[0]?.ActiveAdmins ?? 0) <= 1) {
-                await transaction.rollback();
-                transactionFinished = true;
-                res.status(409).json({ error: 'Không thể ngừng quản trị viên đang hoạt động cuối cùng.' });
-                return;
+        const outcome = await withTransaction(async (client) => {
+            const targetResult = await query(client, `
+        SELECT id, role, warehouseid, isactive FROM dbo.users WHERE id = $1 FOR UPDATE`, [id.data]);
+            const target = targetResult.rows[0];
+            if (!target)
+                return { status: 404 };
+            if (!canManageAccount(req.user.role, req.user.warehouseId, target.Role, target.WarehouseId)) {
+                return { status: 403 };
             }
+            if (target.IsActive === input.data.isActive) {
+                return { status: 200, updated: false, isActive: target.IsActive };
+            }
+            if (target.Role === 'Admin' && !input.data.isActive) {
+                const admins = await query(client, `
+          SELECT COUNT(*)::int AS activeadmins FROM dbo.users
+          WHERE role = 'Admin' AND isactive = true`);
+                if (Number(admins.rows[0]?.ActiveAdmins ?? 0) <= 1)
+                    return { status: 409 };
+            }
+            await query(client, `
+        UPDATE dbo.users SET isactive = $1, tokenversion = tokenversion + 1 WHERE id = $2`, [input.data.isActive, id.data]);
+            await query(client, `
+        INSERT INTO dbo.activitylogs (userid, action, entitytype, entityid, details)
+        VALUES ($1, 'UserStatusChanged', 'User', $2, $3)`, [req.user.id, id.data, input.data.isActive ? 'Account activated' : 'Account deactivated']);
+            return { status: 200, updated: true, isActive: input.data.isActive };
+        }, 'SERIALIZABLE');
+        if (outcome.status === 404) {
+            res.status(404).json({ error: 'Không tìm thấy tài khoản.' });
         }
-        await new sql.Request(transaction)
-            .input('id', sql.UniqueIdentifier, id.data)
-            .input('isActive', sql.Bit, input.data.isActive)
-            .input('userId', sql.UniqueIdentifier, req.user.id)
-            .input('details', sql.NVarChar(100), input.data.isActive ? 'Account activated' : 'Account deactivated')
-            .query(`
-        UPDATE dbo.Users SET IsActive = @isActive, TokenVersion = TokenVersion + 1 WHERE Id = @id;
-        INSERT INTO dbo.ActivityLogs (UserId, Action, EntityType, EntityId, Details)
-        VALUES (@userId, 'UserStatusChanged', 'User', @id, @details);`);
-        await transaction.commit();
-        transactionFinished = true;
-        res.json({ updated: true, isActive: input.data.isActive });
+        else if (outcome.status === 403) {
+            res.status(403).json({ error: 'Chỉ được quản lý nhân viên kho trong kho được gán cho tài khoản.' });
+        }
+        else if (outcome.status === 409) {
+            res.status(409).json({ error: 'Không thể ngừng quản trị viên đang hoạt động cuối cùng.' });
+        }
+        else {
+            res.json({ updated: outcome.updated, isActive: outcome.isActive });
+        }
     }
     catch (error) {
-        if (transaction && !transactionFinished) {
-            try {
-                await transaction.rollback();
-            }
-            catch (rollbackError) {
-                console.error('Failed to roll back account status update', rollbackError);
-            }
-        }
         next(error);
     }
 });
@@ -572,19 +469,16 @@ app.get('/api/dashboard/summary', authenticate, async (req, res, next) => {
         return;
     }
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('warehouseId', sql.UniqueIdentifier, req.user?.warehouseId)
-            .query(`
-        SELECT
-          (SELECT COUNT_BIG(*) FROM dbo.Products WHERE IsActive = 1) AS activeProducts,
-          (SELECT COUNT_BIG(*) FROM dbo.Warehouses WHERE IsActive = 1) AS activeWarehouses,
-          (SELECT COUNT_BIG(*) FROM dbo.Documents WHERE Status = 'PendingApproval'
-            AND (@warehouseId IS NULL OR SourceWarehouseId = @warehouseId OR DestinationWarehouseId = @warehouseId)) AS pendingDocuments,
-          (SELECT COALESCE(SUM(i.Quantity * p.UnitCost), 0)
-            FROM dbo.Inventory i JOIN dbo.Products p ON p.Id = i.ProductId
-            WHERE @warehouseId IS NULL OR i.WarehouseId = @warehouseId) AS inventoryValue`);
-        const summary = result.recordset[0];
+        const result = await query(getPool(), `
+      SELECT
+        (SELECT COUNT(*)::int FROM dbo.products WHERE isactive = true) AS activeproducts,
+        (SELECT COUNT(*)::int FROM dbo.warehouses WHERE isactive = true) AS activewarehouses,
+        (SELECT COUNT(*)::int FROM dbo.documents WHERE status = 'PendingApproval'
+          AND ($1::uuid IS NULL OR sourcewarehouseid = $1::uuid OR destinationwarehouseid = $1::uuid)) AS pendingdocuments,
+        (SELECT COALESCE(SUM(i.quantity * p.unitcost), 0)
+          FROM dbo.inventory i JOIN dbo.products p ON p.id = i.productid
+          WHERE $1::uuid IS NULL OR i.warehouseid = $1::uuid) AS inventoryvalue`, [req.user?.warehouseId ?? null]);
+        const summary = result.rows[0];
         if (summary && !canSeeFinancialData(req.user.role)) {
             const { inventoryValue: _inventoryValue, ...safeSummary } = summary;
             res.json(safeSummary);
@@ -599,7 +493,7 @@ app.get('/api/dashboard/summary', authenticate, async (req, res, next) => {
 app.get('/api/products', authenticate, async (req, res, next) => {
     const parsed = z.object({
         search: z.string().max(100).optional(),
-        warehouseId: sqlUniqueIdentifierSchema.optional(),
+        warehouseId: uuidSchema.optional(),
         page: z.coerce.number().int().min(1).default(1),
         pageSize: z.coerce.number().int().min(1).max(100).default(20),
     }).safeParse(req.query);
@@ -616,26 +510,20 @@ app.get('/api/products', authenticate, async (req, res, next) => {
         return;
     }
     try {
-        const pool = await getPool();
         const offset = (parsed.data.page - 1) * parsed.data.pageSize;
-        const result = await pool.request()
-            .input('search', sql.NVarChar(100), parsed.data.search ? `%${parsed.data.search}%` : null)
-            .input('warehouseId', sql.UniqueIdentifier, parsed.data.warehouseId ?? req.user?.warehouseId)
-            .input('offset', sql.Int, offset)
-            .input('pageSize', sql.Int, parsed.data.pageSize)
-            .query(`
-        SELECT p.Id, p.Sku, p.Name, c.Name AS Category, p.Unit, p.UnitCost, p.MinimumStock,
-          COALESCE(i.Quantity, 0) AS Quantity, w.Name AS Warehouse
-        FROM dbo.Products p
-        LEFT JOIN dbo.Categories c ON c.Id = p.CategoryId
-        LEFT JOIN dbo.Inventory i ON i.ProductId = p.Id
-        LEFT JOIN dbo.Warehouses w ON w.Id = i.WarehouseId
-        WHERE p.IsActive = 1
-          AND (@search IS NULL OR p.Sku LIKE @search OR p.Name LIKE @search)
-          AND (@warehouseId IS NULL OR i.WarehouseId = @warehouseId)
-        ORDER BY p.Name
-        OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY`);
-        const data = result.recordset;
+        const result = await query(getPool(), `
+      SELECT p.id, p.sku, p.name, c.name AS category, p.unit, p.unitcost, p.minimumstock,
+        COALESCE(i.quantity, 0) AS quantity, w.name AS warehouse
+      FROM dbo.products p
+      LEFT JOIN dbo.categories c ON c.id = p.categoryid
+      LEFT JOIN dbo.inventory i ON i.productid = p.id
+      LEFT JOIN dbo.warehouses w ON w.id = i.warehouseid
+      WHERE p.isactive = true
+        AND ($1::text IS NULL OR p.sku ILIKE $1 OR p.name ILIKE $1)
+        AND ($2::uuid IS NULL OR i.warehouseid = $2::uuid)
+      ORDER BY p.name OFFSET $3 LIMIT $4`, [parsed.data.search ? `%${parsed.data.search}%` : null,
+            parsed.data.warehouseId ?? req.user?.warehouseId ?? null, offset, parsed.data.pageSize]);
+        const data = result.rows;
         res.json({
             data: canSeeFinancialData(req.user.role)
                 ? data
@@ -654,21 +542,17 @@ app.get('/api/documents', authenticate, authorize('Admin', 'WarehouseManager', '
         return;
     }
     try {
-        const pool = await getPool();
-        const result = await pool.request()
-            .input('warehouseId', sql.UniqueIdentifier, req.user?.warehouseId)
-            .input('isStaff', sql.Bit, req.user.role === 'WarehouseStaff')
-            .query(`
-        SELECT TOP (100) d.Id, d.DocumentNumber, d.Type, d.Status, d.Reason, d.CreatedAt,
-          sw.Name AS SourceWarehouse, dw.Name AS DestinationWarehouse, u.DisplayName AS CreatedBy
-        FROM dbo.Documents d
-        LEFT JOIN dbo.Warehouses sw ON sw.Id = d.SourceWarehouseId
-        LEFT JOIN dbo.Warehouses dw ON dw.Id = d.DestinationWarehouseId
-        JOIN dbo.Users u ON u.Id = d.CreatedBy
-        WHERE (@warehouseId IS NULL OR d.SourceWarehouseId = @warehouseId OR d.DestinationWarehouseId = @warehouseId)
-          AND (@isStaff = 0 OR d.Type IN ('Inbound', 'Outbound'))
-        ORDER BY d.CreatedAt DESC`);
-        res.json({ data: result.recordset });
+        const result = await query(getPool(), `
+      SELECT d.id, d.documentnumber, d.type, d.status, d.reason, d.createdat,
+        sw.name AS sourcewarehouse, dw.name AS destinationwarehouse, u.displayname AS createdby
+      FROM dbo.documents d
+      LEFT JOIN dbo.warehouses sw ON sw.id = d.sourcewarehouseid
+      LEFT JOIN dbo.warehouses dw ON dw.id = d.destinationwarehouseid
+      JOIN dbo.users u ON u.id = d.createdby
+      WHERE ($1::uuid IS NULL OR d.sourcewarehouseid = $1::uuid OR d.destinationwarehouseid = $1::uuid)
+        AND (NOT $2::boolean OR d.type IN ('Inbound', 'Outbound'))
+      ORDER BY d.createdat DESC LIMIT 100`, [req.user?.warehouseId ?? null, req.user.role === 'WarehouseStaff']);
+        res.json({ data: result.rows });
     }
     catch (error) {
         next(error);
@@ -693,128 +577,104 @@ app.post('/api/documents', authenticate, authorize('Admin', 'WarehouseManager', 
     }
     const document = parsed.data;
     const id = randomUUID();
-    const transaction = new sql.Transaction(await getPool());
-    let transactionFinished = false;
     try {
-        await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
-        const request = new sql.Request(transaction)
-            .input('id', sql.UniqueIdentifier, id)
-            .input('type', sql.VarChar(20), document.type)
-            .input('source', sql.UniqueIdentifier, document.sourceWarehouseId ?? null)
-            .input('destination', sql.UniqueIdentifier, document.destinationWarehouseId ?? null)
-            .input('supplier', sql.UniqueIdentifier, document.supplierId ?? null)
-            .input('customer', sql.UniqueIdentifier, document.customerId ?? null)
-            .input('reason', sql.NVarChar(500), document.reason)
-            .input('notes', sql.NVarChar(1000), document.notes ?? null)
-            .input('userId', sql.UniqueIdentifier, req.user.id);
-        const created = await request.query(`
-      DECLARE @number nvarchar(30);
-      EXEC dbo.CreateDocumentNumber @Type = @type, @DocumentNumber = @number OUTPUT;
-      INSERT INTO dbo.Documents (Id, DocumentNumber, Type, Status, SourceWarehouseId, DestinationWarehouseId, SupplierId, CustomerId, Reason, Notes, CreatedBy)
-      VALUES (@id, @number, @type, 'PendingApproval', @source, @destination, @supplier, @customer, @reason, @notes, @userId);
-      SELECT @number AS DocumentNumber;`);
-        for (const line of document.lines) {
-            await new sql.Request(transaction)
-                .input('documentId', sql.UniqueIdentifier, id)
-                .input('productId', sql.UniqueIdentifier, line.productId)
-                .input('quantity', sql.Decimal(18, 3), line.quantity)
-                .input('unitCost', sql.Decimal(18, 2), line.unitCost ?? null)
-                .query(`INSERT INTO dbo.DocumentLines (DocumentId, ProductId, Quantity, UnitCost) VALUES (@documentId, @productId, @quantity, @unitCost)`);
-        }
-        await new sql.Request(transaction)
-            .input('userId', sql.UniqueIdentifier, req.user.id)
-            .input('entityId', sql.UniqueIdentifier, id)
-            .input('type', sql.VarChar(50), document.type)
-            .query(`INSERT INTO dbo.ActivityLogs (UserId, Action, EntityType, EntityId) VALUES (@userId, 'DocumentCreated', @type, @entityId)`);
-        await transaction.commit();
-        transactionFinished = true;
-        res.status(201).json({ id, documentNumber: created.recordset[0].DocumentNumber, status: 'PendingApproval' });
+        const documentNumber = await withTransaction(async (client) => {
+            const counterDate = new Date().toISOString().slice(0, 10);
+            const counter = await query(client, `
+        INSERT INTO dbo.documentcounters (documenttype, counterdate, lastvalue)
+        VALUES ($1, $2::date, 1)
+        ON CONFLICT (documenttype, counterdate)
+        DO UPDATE SET lastvalue = dbo.documentcounters.lastvalue + 1
+        RETURNING lastvalue`, [document.type, counterDate]);
+            const prefixes = {
+                Inbound: 'PN', Outbound: 'PX', Transfer: 'CK', Stocktake: 'KK',
+            };
+            const sequence = String(counter.rows[0]?.LastValue);
+            const number = `${prefixes[document.type]}-${counterDate.replaceAll('-', '')}-${sequence.padStart(4, '0')}`;
+            await query(client, `
+        INSERT INTO dbo.documents (
+          id, documentnumber, type, status, sourcewarehouseid, destinationwarehouseid,
+          supplierid, customerid, reason, notes, createdby
+        ) VALUES ($1, $2, $3, 'PendingApproval', $4, $5, $6, $7, $8, $9, $10)`, [id, number, document.type, document.sourceWarehouseId ?? null,
+                document.destinationWarehouseId ?? null, document.supplierId ?? null,
+                document.customerId ?? null, document.reason, document.notes ?? null, req.user.id]);
+            for (const line of document.lines) {
+                await query(client, `
+          INSERT INTO dbo.documentlines (documentid, productid, quantity, unitcost)
+          VALUES ($1, $2, $3, $4)`, [id, line.productId, line.quantity, line.unitCost ?? null]);
+            }
+            await query(client, `
+        INSERT INTO dbo.activitylogs (userid, action, entitytype, entityid)
+        VALUES ($1, 'DocumentCreated', $2, $3)`, [req.user.id, document.type, id]);
+            return number;
+        }, 'SERIALIZABLE');
+        res.status(201).json({ id, documentNumber, status: 'PendingApproval' });
     }
     catch (error) {
-        if (!transactionFinished) {
-            try {
-                await transaction.rollback();
-            }
-            catch (rollbackError) {
-                console.error('Failed to roll back document creation', rollbackError);
-            }
-        }
         next(error);
     }
 });
 app.patch('/api/documents/:id/approve', authenticate, authorize('Admin', 'WarehouseManager'), async (req, res, next) => {
-    const id = sqlUniqueIdentifierSchema.safeParse(req.params.id);
+    const id = uuidSchema.safeParse(req.params.id);
     const input = z.object({ decision: z.enum(['approve', 'reject']), reason: z.string().trim().min(1).max(500) }).safeParse(req.body);
     if (!id.success || !input.success) {
         res.status(400).json({ error: 'A valid document id, decision, and reason are required' });
         return;
     }
-    const transaction = new sql.Transaction(await getPool());
-    let transactionFinished = false;
     try {
-        await transaction.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
-        const documentResult = await new sql.Request(transaction)
-            .input('id', sql.UniqueIdentifier, id.data)
-            .query(`SELECT Id, Type, Status, SourceWarehouseId, DestinationWarehouseId FROM dbo.Documents WITH (UPDLOCK, ROWLOCK) WHERE Id = @id`);
-        const document = documentResult.recordset[0];
-        if (!document || document.Status !== 'PendingApproval') {
-            await transaction.rollback();
-            transactionFinished = true;
-            res.status(409).json({ error: 'Document does not exist or is not awaiting approval' });
-            return;
-        }
-        if ((req.user?.role === 'WarehouseManager' || req.user?.role === 'WarehouseStaff') &&
-            (!req.user.warehouseId ||
-                (document.SourceWarehouseId !== req.user.warehouseId &&
-                    document.DestinationWarehouseId !== req.user.warehouseId))) {
-            await transaction.rollback();
-            transactionFinished = true;
+        const outcome = await withTransaction(async (client) => {
+            const documentResult = await query(client, `
+      SELECT id, type, status, sourcewarehouseid, destinationwarehouseid
+      FROM dbo.documents WHERE id = $1 FOR UPDATE`, [id.data]);
+            const document = documentResult.rows[0];
+            if (!document || document.Status !== 'PendingApproval') {
+                return { status: 409 };
+            }
+            if ((req.user?.role === 'WarehouseManager' || req.user?.role === 'WarehouseStaff') &&
+                (!req.user.warehouseId ||
+                    (document.SourceWarehouseId !== req.user.warehouseId &&
+                        document.DestinationWarehouseId !== req.user.warehouseId))) {
+                return { status: 403 };
+            }
+            if (input.data.decision === 'approve' && (document.Type === 'Outbound' || document.Type === 'Transfer')) {
+                const sourceWarehouse = document.SourceWarehouseId;
+                if (!sourceWarehouse)
+                    throw new Error('Source warehouse is missing from outbound document');
+                const lines = await query(client, 'SELECT productid, quantity FROM dbo.documentlines WHERE documentid = $1', [document.Id]);
+                for (const line of lines.rows) {
+                    const stockResult = await query(client, `
+          SELECT quantity FROM dbo.inventory
+          WHERE warehouseid = $1 AND productid = $2 FOR UPDATE`, [sourceWarehouse, line.ProductId]);
+                    const available = Number(stockResult.rows[0]?.Quantity ?? 0);
+                    if (available < Number(line.Quantity)) {
+                        return {
+                            status: 409,
+                            error: { error: 'Insufficient available stock', productId: line.ProductId, available, requested: line.Quantity },
+                        };
+                    }
+                }
+            }
+            const status = input.data.decision === 'approve' ? 'Approved' : 'Rejected';
+            await query(client, `
+      UPDATE dbo.documents
+      SET status = $1, reviewedby = $2, reviewedat = CURRENT_TIMESTAMP, reviewreason = $3
+      WHERE id = $4`, [status, req.user.id, input.data.reason, document.Id]);
+            await query(client, `
+      INSERT INTO dbo.activitylogs (userid, action, entitytype, entityid, details)
+      VALUES ($1, $2, 'Document', $3, $4)`, [req.user.id, status, document.Id, input.data.reason]);
+            return { status: 200, id: document.Id, documentStatus: status };
+        }, 'SERIALIZABLE');
+        if (outcome.status === 403) {
             res.status(403).json({ error: 'Document is outside your assigned warehouse' });
             return;
         }
-        if (input.data.decision === 'approve' && (document.Type === 'Outbound' || document.Type === 'Transfer')) {
-            const sourceWarehouse = document.SourceWarehouseId;
-            if (!sourceWarehouse)
-                throw new Error('Source warehouse is missing from outbound document');
-            const lines = await new sql.Request(transaction)
-                .input('documentId', sql.UniqueIdentifier, document.Id)
-                .query(`SELECT ProductId, Quantity FROM dbo.DocumentLines WHERE DocumentId = @documentId`);
-            for (const line of lines.recordset) {
-                const stockResult = await new sql.Request(transaction)
-                    .input('warehouseId', sql.UniqueIdentifier, sourceWarehouse)
-                    .input('productId', sql.UniqueIdentifier, line.ProductId)
-                    .query(`SELECT Quantity FROM dbo.Inventory WITH (UPDLOCK, HOLDLOCK) WHERE WarehouseId = @warehouseId AND ProductId = @productId`);
-                const available = Number(stockResult.recordset[0]?.Quantity ?? 0);
-                if (available < Number(line.Quantity)) {
-                    await transaction.rollback();
-                    transactionFinished = true;
-                    res.status(409).json({ error: 'Insufficient available stock', productId: line.ProductId, available, requested: line.Quantity });
-                    return;
-                }
-            }
+        if (outcome.status === 409) {
+            res.status(409).json(outcome.error ?? { error: 'Document does not exist or is not awaiting approval' });
+            return;
         }
-        await new sql.Request(transaction)
-            .input('id', sql.UniqueIdentifier, document.Id)
-            .input('status', sql.VarChar(20), input.data.decision === 'approve' ? 'Approved' : 'Rejected')
-            .input('userId', sql.UniqueIdentifier, req.user.id)
-            .input('reason', sql.NVarChar(500), input.data.reason)
-            .query(`
-        UPDATE dbo.Documents SET Status = @status, ReviewedBy = @userId, ReviewedAt = SYSUTCDATETIME(), ReviewReason = @reason WHERE Id = @id;
-        INSERT INTO dbo.ActivityLogs (UserId, Action, EntityType, EntityId, Details)
-        VALUES (@userId, @status, 'Document', @id, @reason);`);
-        await transaction.commit();
-        transactionFinished = true;
-        res.json({ id: document.Id, status: input.data.decision === 'approve' ? 'Approved' : 'Rejected' });
+        res.json({ id: outcome.id, status: outcome.documentStatus });
     }
     catch (error) {
-        if (!transactionFinished) {
-            try {
-                await transaction.rollback();
-            }
-            catch (rollbackError) {
-                console.error('Failed to roll back document approval', rollbackError);
-            }
-        }
         next(error);
     }
 });
