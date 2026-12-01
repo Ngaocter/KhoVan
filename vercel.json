@@ -5,7 +5,11 @@
   "rewrites": [
     {
       "source": "/uploads/products/:imageKey",
-      "destination": "/api/uploads/products/:imageKey"
+      "destination": "/api?__vercel_path=/api/uploads/products/:imageKey"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "/api?__vercel_path=/api/:path*"
     }
   ]
 }
