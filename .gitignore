@@ -6,3 +6,4 @@ backend/uploads/
 .env.*
 !.env.example
 *.log
+*.tsbuildinfo

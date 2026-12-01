@@ -23,7 +23,7 @@
 - Dùng ô tìm kiếm trên thanh tiêu đề để lọc dữ liệu ở màn hình hiện tại.
 - Trong **Báo cáo luân chuyển**, chọn khoảng 7, 30, 90 hoặc 365 ngày; khoảng thời gian được thêm vào tên tệp khi xuất.
 - Ở màn hình đăng nhập, chọn **Quên mật khẩu?**, nhập email và dùng liên kết một lần được gửi tới hộp thư trong vòng 30 phút. Nếu email không đến, liên hệ quản trị viên hệ thống.
-- Danh mục hỗ trợ thêm, sửa, ngừng hoạt động/kích hoạt lại theo quyền. Tồn kho, báo cáo và nhật ký hiển thị dữ liệu từ SQL Server.
+- Danh mục hỗ trợ thêm, sửa, ngừng hoạt động/kích hoạt lại theo quyền. Tồn kho, báo cáo và nhật ký hiển thị dữ liệu từ PostgreSQL.
 - Tên và vai trò trên menu tài khoản lấy từ hồ sơ đang đăng nhập. Trong danh sách chứng từ, chọn biểu tượng xem chi tiết để kiểm tra kho, lý do, trạng thái và các dòng sản phẩm.
 - Có thể xuất danh sách/báo cáo ra tệp `.xlsx` hoặc CSV UTF-8 để mở bằng Excel.
 
@@ -33,7 +33,7 @@
 2. Chọn kho, đối tác (nếu có), ghi lý do và thêm các sản phẩm/số lượng.
 3. Phiếu mới ở trạng thái **Chờ duyệt**; tồn kho chưa thay đổi.
 4. Quản lý kho hoặc quản trị viên kiểm tra phiếu rồi duyệt/từ chối bằng lý do. Phiếu xuất và chuyển kho bị từ chối nếu tồn khả dụng không đủ.
-5. Khi duyệt thành công, SQL Server cập nhật tồn kho và ghi biến động trong cùng quy trình. Phiếu đã xử lý không được sửa trực tiếp; thực hiện điều chỉnh bằng chứng từ mới có lý do và người thực hiện.
+5. Khi duyệt thành công, PostgreSQL cập nhật tồn kho và ghi biến động trong cùng giao dịch. Phiếu đã xử lý không được sửa trực tiếp; thực hiện điều chỉnh bằng chứng từ mới có lý do và người thực hiện.
 
 Với phiếu kiểm kê, nhập số lượng đếm thực tế (có thể bằng 0); khi duyệt, hệ thống điều chỉnh tồn theo số đếm.
 

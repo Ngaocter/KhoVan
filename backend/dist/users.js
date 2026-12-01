@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { sqlUniqueIdentifierSchema } from './ids.js';
+import { uuidSchema } from './ids.js';
 export const strongPasswordSchema = z.string()
     .min(12).max(128)
     .regex(/[a-z]/, 'Password must include a lowercase letter')
@@ -18,7 +18,7 @@ export const createUserSchema = z.object({
     displayName: z.string().trim().min(2).max(150),
     password: strongPasswordSchema,
     role: z.enum(['Admin', 'WarehouseManager', 'WarehouseStaff', 'Accountant', 'Viewer']),
-    warehouseId: sqlUniqueIdentifierSchema.nullable().optional(),
+    warehouseId: uuidSchema.nullable().optional(),
 }).superRefine((user, context) => {
     const warehouseRole = user.role === 'WarehouseManager' || user.role === 'WarehouseStaff';
     if (warehouseRole && !user.warehouseId) {

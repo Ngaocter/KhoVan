@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express'
 import jwt from 'jsonwebtoken'
-import { getPool, sql } from './db.js'
+import { getPool, query } from './db.js'
 
 export type Role = 'Admin' | 'WarehouseManager' | 'WarehouseStaff' | 'Accountant' | 'Viewer'
 export const roles: Role[] = ['Admin', 'WarehouseManager', 'WarehouseStaff', 'Accountant', 'Viewer']
@@ -39,10 +39,10 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       res.status(401).json({ error: 'Invalid authentication token' })
       return
     }
-    const result = await (await getPool()).request()
-      .input('id', sql.UniqueIdentifier, payload.sub)
-      .query('SELECT Role, WarehouseId, IsActive, TokenVersion FROM dbo.Users WHERE Id = @id')
-    const user = result.recordset[0] as {
+    const result = await query(getPool(),
+      'SELECT role, warehouseid, isactive, tokenversion FROM dbo.users WHERE id = $1',
+      [payload.sub])
+    const user = result.rows[0] as {
       Role: string; WarehouseId: string | null; IsActive: boolean; TokenVersion: number
     } | undefined
     if (!user || !user.IsActive || !roles.includes(user.Role as Role) ||

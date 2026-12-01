@@ -16,7 +16,7 @@ test('accepts a warehouse account with a strong initial password', () => {
   assert.equal(createUserSchema.safeParse(validAccount).success, true)
 })
 
-test('accepts SQL Server sequential uniqueidentifier values', () => {
+test('accepts UUID identifiers for users', () => {
   assert.equal(createUserSchema.safeParse({ ...validAccount, warehouseId: sqlSequentialWarehouseId }).success, true)
   assert.equal(createUserSchema.safeParse({ ...validAccount, warehouseId: 'not-a-guid' }).success, false)
 })

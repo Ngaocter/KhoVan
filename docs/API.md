@@ -1,6 +1,6 @@
 # API reference
 
-Base URL in development: `http://localhost:4000/api`. Protected routes require `Authorization: Bearer <token>`. Access tokens are signed using HS256 and expire after eight hours; the API rechecks account activation and token version against SQL Server, so deactivation or password reset revokes existing sessions. Error responses use `{ "error": "..." }`; validation errors may include `details`.
+Base URL in development: `http://localhost:4000/api`. Protected routes require `Authorization: Bearer <token>`. Access tokens are signed using HS256 and expire after eight hours; the API rechecks account activation and token version against PostgreSQL, so deactivation or password reset revokes existing sessions. Error responses use `{ "error": "..." }`; validation errors may include `details`.
 
 ## Authentication
 
@@ -17,7 +17,7 @@ Returns `{ "token": "...", "user": { "id": "...", "role": "Admin", "warehouseId"
 
 ## Health and dashboard
 
-- `GET /health` — verifies both API and SQL Server connectivity; returns `503` if the database is unavailable.
+- `GET /health` — verifies both API and PostgreSQL connectivity; returns `503` if the database is unavailable.
 - `GET /dashboard/summary` — available to authenticated roles. Inventory value is returned only to Admin, WarehouseManager, and Accountant; other roles receive operational counts without financial totals. Warehouse-assigned users receive counts scoped to their warehouse where applicable.
 
 ## Products and documents
@@ -36,7 +36,7 @@ Admin can activate/deactivate any account; WarehouseManager can do so only for `
 
 ### `GET /products`
 
-Query parameters: `search` (optional), `warehouseId` (optional SQL Server `uniqueidentifier`), `page` (default 1), `pageSize` (default 20, maximum 100). Returns `{ "data": [...], "page": 1, "pageSize": 20 }`. Users with an assigned warehouse cannot request another warehouse. `UnitCost` is omitted for WarehouseStaff and Viewer.
+Query parameters: `search` (optional), `warehouseId` (optional UUID), `page` (default 1), `pageSize` (default 20, maximum 100). Returns `{ "data": [...], "page": 1, "pageSize": 20 }`. Users with an assigned warehouse cannot request another warehouse. `UnitCost` is omitted for WarehouseStaff and Viewer.
 
 ### `GET /documents`
 
@@ -76,7 +76,7 @@ These authenticated routes are mounted under `/api/wms`:
 - `GET /catalog/:resource` — role-filtered lists. Admin and WarehouseManager can view all catalog resources; WarehouseStaff and Viewer can view products and warehouses; Accountant can view products, warehouses, and suppliers. Warehouse-assigned roles only see their assigned warehouse. Product `UnitCost` is omitted for WarehouseStaff and Viewer.
 - `POST /catalog/:resource` — create a catalog record. Admin can create all resources; WarehouseManager can create products and categories. WarehouseStaff, Accountant, and Viewer are read-only.
 - `PATCH /catalog/:resource/:id` — update catalog fields or set `isActive` to archive/reactivate. Admin can update all resources; WarehouseManager can update products, categories, and only the warehouse assigned to that account.
-- `POST /catalog/products/images` — upload a JPEG, PNG, or WebP image (maximum 5 MB); requires `Admin` or `WarehouseManager` and returns an `imageKey`.
+- `POST /catalog/products/images` — upload a JPEG, PNG, or WebP image (maximum 4 MB); requires `Admin` or `WarehouseManager` and returns an `imageKey`.
 - `DELETE /catalog/products/images/:imageKey` — delete an uploaded image only when no product references it; requires `Admin` or `WarehouseManager`.
 - `GET /inventory` — current quantity by warehouse and product. Users assigned to a warehouse only see that warehouse's inventory. `UnitCost` and `StockValue` are omitted for WarehouseStaff and Viewer.
 - `GET /documents/:id` — document detail and lines; warehouse-assigned users can only read documents involving their warehouse. WarehouseStaff can only read inbound/outbound details and do not receive line costs.
